@@ -43,9 +43,7 @@ class KVFormat:
             ValueError: On non-positive geometry or page size.
         """
         if min(self.layers, self.heads, self.head_dim, self.page_tokens) < 1:
-            raise ValueError(
-                f"KVFormat geometry must be positive, got {self!r}"
-            )
+            raise ValueError(f"KVFormat geometry must be positive, got {self!r}")
 
     @property
     def token_bytes(self) -> int:
@@ -111,9 +109,7 @@ class KVFormat:
             tensor_span = (0, n_tokens * self.token_bytes)
         span_offset, span_len = tensor_span
         pages = -(-span_len // self.page_bytes)
-        return [
-            base_offset + span_offset + i * self.page_bytes for i in range(pages)
-        ]
+        return [base_offset + span_offset + i * self.page_bytes for i in range(pages)]
 
     def channel_of(self, page_index: int, channels: int) -> int:
         """Channel a token-page interleaves onto.

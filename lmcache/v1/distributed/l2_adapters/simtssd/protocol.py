@@ -106,8 +106,9 @@ class RangeFlags:
     KV-cache layout handle in the SQE)."""
 
 
-# kind/dir/ndim/dtype, pad, addr, length, dims, flags, page_bytes, pad
-_RANGE_STRUCT = struct.Struct("<BBBB4xQQ8IHI2x")  # 64 bytes total
+# kind/dir/ndim/dtype, pad, addr, length, dims, page_bytes, flags, pad
+# (page_bytes precedes flags so a plain C struct needs no packing)
+_RANGE_STRUCT = struct.Struct("<BBBB4xQQ8IIH2x")  # 64 bytes total
 
 
 @dataclass
@@ -159,8 +160,8 @@ class MemoryRange:
             self.addr,
             self.length,
             *dims,
-            self.flags,
             self.page_bytes,
+            self.flags,
         )
 
     @classmethod
@@ -181,7 +182,7 @@ class MemoryRange:
         fields = _RANGE_STRUCT.unpack(raw)
         addr, length = fields[4:6]
         dims = fields[6:14]
-        flags, page_bytes = fields[14], fields[15]
+        page_bytes, flags = fields[14], fields[15]
         try:
             return cls(
                 kind=RangeKind(fields[0]),

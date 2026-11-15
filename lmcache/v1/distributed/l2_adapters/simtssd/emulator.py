@@ -63,6 +63,21 @@ class EmulatedDeviceConfig:
     fused: bool = True
     per_channel: bool = True
     dram_less: bool = True
+    exec_backend: str = "cpu"
+    """``"cpu"`` runs the interpreter on torch; ``"gpu"`` executes the
+    hetgpu PTX kernels on a real GPU (identical math, see
+    ``simtssd/hetgpu``)."""
+
+    def __post_init__(self) -> None:
+        """Validate the execution backend.
+
+        Raises:
+            ValueError: On an unknown exec_backend.
+        """
+        if self.exec_backend not in ("cpu", "gpu"):
+            raise ValueError(
+                f"exec_backend must be 'cpu' or 'gpu', got {self.exec_backend!r}"
+            )
 
 
 def _torch_dtype(dtype_id: DtypeId):
@@ -484,17 +499,14 @@ class EmulatedIspDevice(IspDevice):
                 page offsets.
         """
         if r.page_bytes <= 0:
-            raise IspError(
-                Status.INVALID_RANGE, "page-indirect range needs page_bytes"
-            )
+            raise IspError(Status.INVALID_RANGE, "page-indirect range needs page_bytes")
         table = _as_offset_list(r.handle)
         if table is None or not table:
             raise IspError(Status.INVALID_RANGE, "page-indirect range needs a table")
         if len(table) * r.page_bytes < r.length:
             raise IspError(
                 Status.INVALID_RANGE,
-                f"table has {len(table)} pages, need "
-                f"{-(-r.length // r.page_bytes)}",
+                f"table has {len(table)} pages, need {-(-r.length // r.page_bytes)}",
             )
         for off in table:
             self._check_bounds(int(off), r.page_bytes)
@@ -570,10 +582,12 @@ def _as_offset_list(handle: object) -> list[int] | None:
         return None
     if hasattr(handle, "tolist"):
         return [int(v) for v in handle.tolist()]
-    try:
-        return [int(v) for v in handle]
-    except TypeError:
-        return None
+    if isinstance(handle, (list, tuple)):
+        try:
+            return [int(v) for v in handle]
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _gather_pages(dev: EmulatedIspDevice, r: MemoryRange):
@@ -640,6 +654,26 @@ def _materialize(dev: EmulatedIspDevice, ranges: list[MemoryRange]) -> list:
     return tensors
 
 
+def _hetgpu_executor(dev: EmulatedIspDevice):
+    """Return the hetgpu executor when the GPU backend is enabled.
+
+    Args:
+        dev: The executing device.
+
+    Returns:
+        The executor, or ``None`` for the CPU backend or when the GPU
+        stack is unavailable (logged once per call site).
+    """
+    if dev._config.exec_backend != "gpu":
+        return None
+    # First Party
+    from lmcache.v1.distributed.l2_adapters.simtssd.hetgpu.executor import (
+        get_executor,
+    )
+
+    return get_executor()
+
+
 def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -> None:
     """Execute a program's ops against materialized operands.
 
@@ -663,7 +697,7 @@ def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -
     tensors = _materialize(dev, ranges)
     cfg = dev._config
     n_stripe = cfg.channels if (cfg.per_channel and cfg.channels > 0) else 1
-    has_partials = False
+    gpu = _hetgpu_executor(dev)
 
     for op in ops:
         if op.kind == OpKind.COPY:
@@ -676,11 +710,16 @@ def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -
             n_ctx = pre.shape[1]
             n_hkvd = positions.numel()
             n_q = app.shape[1] - n_hkvd
-            merged = torch.cat(
-                [pre, pre.new_zeros(pre.shape[0], n_q, pre.shape[2])], dim=1
-            )
-            merged[:, positions, :] = app[:, :n_hkvd, :]
-            merged[:, n_ctx:, :] = app[:, n_hkvd : n_hkvd + n_q, :]
+            if gpu is not None:
+                merged = gpu.filter_merge(
+                    pre.cuda(), app.cuda(), positions.cuda(), n_ctx, n_q
+                ).cpu()
+            else:
+                merged = torch.cat(
+                    [pre, pre.new_zeros(pre.shape[0], n_q, pre.shape[2])], dim=1
+                )
+                merged[:, positions, :] = app[:, :n_hkvd, :]
+                merged[:, n_ctx:, :] = app[:, n_hkvd : n_hkvd + n_q, :]
             dst = tensors[op.dst]
             dst.copy_(merged.to(dst.dtype))
             pre_bytes = pre.numel() * pre.element_size()
@@ -693,18 +732,25 @@ def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -
         elif op.kind == OpKind.MATMUL:
             a = tensors[op.src_a].float()
             b = tensors[op.src_b].float()
-            if op.flags & OpFlags.TRANS_B:
-                b = b.transpose(-1, -2)
-            out = (a @ b) * op.param
+            trans = bool(op.flags & OpFlags.TRANS_B)
+            if gpu is not None:
+                out = gpu.matmul(a.cuda(), b.cuda().contiguous(), trans, op.param).cpu()
+            else:
+                bt = b.transpose(-1, -2) if trans else b
+                out = (a @ bt) * op.param
             if op.flags & OpFlags.MULTI_CHANNEL:
                 dst = tensors[op.dst]
-                acc = torch.zeros_like(out)
-                kv_axis = b.shape[-2]
-                edges = [(i * kv_axis) // n_stripe for i in range(n_stripe + 1)]
-                for s in range(n_stripe):
-                    s0, s1 = edges[s], edges[s + 1]
-                    acc += (a[..., s0:s1] @ b[..., s0:s1, :]) * op.param
-                dst.copy_(acc.to(dst.dtype))
+                if gpu is None:
+                    bt = b.transpose(-1, -2) if trans else b
+                    acc = torch.zeros_like(out)
+                    kv_axis = bt.shape[-2]
+                    edges = [(i * kv_axis) // n_stripe for i in range(n_stripe + 1)]
+                    for s in range(n_stripe):
+                        s0, s1 = edges[s], edges[s + 1]
+                        acc += (a[..., s0:s1] @ bt[..., s0:s1, :]) * op.param
+                    dst.copy_(acc.to(dst.dtype))
+                else:
+                    dst.copy_(out.to(dst.dtype))
                 partial_bytes = out.numel() * 4 * n_stripe
                 with dev._lock:
                     if cfg.dram_less:
@@ -717,17 +763,21 @@ def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -
         elif op.kind == OpKind.SOFTMAX_TILE:
             x = tensors[op.src_a].float()
             mask = tensors[op.mask_range].bool()
-            m = x.masked_fill(
-                ~mask.view(1, mask.shape[-2], mask.shape[-1]).expand_as(x),
-                float("-inf"),
-            )
-            row_max = m.amax(dim=-1, keepdim=True)
-            safe_max = torch.where(
-                torch.isinf(row_max), torch.zeros_like(row_max), row_max
-            )
-            e = torch.exp(m - safe_max)
-            denom = e.sum(dim=-1, keepdim=True).clamp(min=1e-30)
-            tensors[op.dst].copy_((e / denom).to(tensors[op.dst].dtype))
+            if gpu is not None:
+                probs = gpu.softmax_masked(x.cuda(), mask.cuda()).cpu()
+            else:
+                m = x.masked_fill(
+                    ~mask.view(1, mask.shape[-2], mask.shape[-1]).expand_as(x),
+                    float("-inf"),
+                )
+                row_max = m.amax(dim=-1, keepdim=True)
+                safe_max = torch.where(
+                    torch.isinf(row_max), torch.zeros_like(row_max), row_max
+                )
+                e = torch.exp(m - safe_max)
+                denom = e.sum(dim=-1, keepdim=True).clamp(min=1e-30)
+                probs = e / denom
+            tensors[op.dst].copy_(probs.to(tensors[op.dst].dtype))
 
         elif op.kind == OpKind.LSE_REDUCE:
             dst = tensors[op.dst]
@@ -738,7 +788,6 @@ def _run_program(dev: EmulatedIspDevice, ops: list, ranges: list[MemoryRange]) -
                     dev._counters["sram_traffic_bytes"] += merge_bytes
                 else:
                     dev._counters["dram_traffic_bytes"] += merge_bytes
-            has_partials = has_partials  # no-op; kept for clarity
 
         else:
             raise IspError(Status.INVALID_PROGRAM, f"unknown op {op.kind}")

@@ -88,9 +88,7 @@ class TestPageIndirect:
 
             def table(kv: int) -> list[int]:
                 """Page offsets of one stored tensor."""
-                return fmt.page_table(
-                    n_ctx, base, fmt.kv_span(0, kv, n_ctx)
-                )
+                return fmt.page_table(n_ctx, base, fmt.kv_span(0, kv, n_ctx))
 
             spec = build_fused_attn_prefill(
                 num_heads=HEADS, head_dim=D, n_ctx=n_ctx, n_hkvd=n_hkvd, n_q=n_q
@@ -161,12 +159,8 @@ class TestPageIndirect:
             )
             assert dev.wait_task(tid, timeout_s=10.0) == Status.OK
 
-            k_merged = merge_kv(
-                pre_k, app_k, positions.to(torch.long), n_ctx, n_q
-            )
-            v_merged = merge_kv(
-                pre_v, app_v, positions.to(torch.long), n_ctx, n_q
-            )
+            k_merged = merge_kv(pre_k, app_k, positions.to(torch.long), n_ctx, n_q)
+            v_merged = merge_kv(pre_v, app_v, positions.to(torch.long), n_ctx, n_q)
             expected = reference_fused_attention(
                 q, k_merged, v_merged, mask, spec.scale
             )
@@ -211,7 +205,7 @@ def test_adapter_kv_format_page_tables() -> None:
     from typing import cast
 
     # First Party
-    from lmcache.v1.distributed.api import MemoryLayoutDesc, ObjectKey
+    from lmcache.v1.distributed.api import ObjectKey
     from lmcache.v1.distributed.l2_adapters.simtssd.kv_format import KVFormat
     from lmcache.v1.distributed.l2_adapters.simtssd_l2_adapter import (
         SimtssdL2Adapter,
@@ -236,9 +230,9 @@ def test_adapter_kv_format_page_tables() -> None:
 
     fmt = KVFormat(layers=2, heads=2, head_dim=8)  # page_tokens defaults to 16
     n_tokens = 36  # 3 pages per (layer, kv) tensor
-    blob = torch.arange(
-        2 * 2 * 2 * n_tokens * 8, dtype=torch.float32
-    ).reshape(2, 2, 2, n_tokens, 8)
+    blob = torch.arange(2 * 2 * 2 * n_tokens * 8, dtype=torch.float32).reshape(
+        2, 2, 2, n_tokens, 8
+    )
     payload = blob.numpy().tobytes()
 
     adp = SimtssdL2Adapter(
@@ -254,9 +248,7 @@ def test_adapter_kv_format_page_tables() -> None:
     )
     try:
         key = ObjectKey(chunk_hash=b"\x11", model_name="llama", kv_rank=0)
-        tid = adp.submit_store_task(
-            [key], cast("list[MemoryObj]", [_Buf(payload)])
-        )
+        tid = adp.submit_store_task([key], cast("list[MemoryObj]", [_Buf(payload)]))
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if tid in adp.pop_completed_store_tasks():
@@ -277,9 +269,7 @@ def test_adapter_kv_format_page_tables() -> None:
         assert table[1] == base + expected_span[0] + fmt.page_bytes
 
         out = _Buf(b"\x00" * len(payload))
-        tid = adp.submit_load_task(
-            [key], cast("list[MemoryObj]", [out])
-        )
+        tid = adp.submit_load_task([key], cast("list[MemoryObj]", [out]))
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if adp.query_load_result(tid) is not None:
