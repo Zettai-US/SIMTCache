@@ -10,7 +10,6 @@ task id; ``query_*`` returns ``None`` until the task completes.
 
 # Standard
 from abc import ABC, abstractmethod
-import heapq
 
 # First Party
 from lmcache.v1.distributed.l2_adapters.simtssd.program import Op
@@ -27,21 +26,24 @@ LoadedProgram = tuple[int, list[Op]]
 class PageAllocator:
     """First-fit page allocator over a flat NAND address space.
 
-    Raises ``IspError(RESOURCE_EXHAUSTED)`` when out of space and
-    rejects frees of unknown or double-freed ranges so accounting bugs
-    surface immediately.
+    Free space is tracked as merged ``[start, end)`` LBA intervals, so
+    an unbounded (or huge) address space costs memory proportional to
+    fragmentation, not capacity. Raises
+    ``IspError(RESOURCE_EXHAUSTED)`` when out of space and rejects
+    frees of unknown or double-freed ranges so accounting bugs surface
+    immediately.
     """
 
     def __init__(self, page_size: int, total_pages: int) -> None:
         """
         Args:
             page_size: NAND page size in bytes.
-            total_pages: Total allocatable pages.
+            total_pages: Total allocatable pages (may be huge).
         """
         self.page_size = page_size
         self.total_pages = total_pages
-        self._free: list[int] = list(range(total_pages))
-        heapq.heapify(self._free)
+        # Merged free intervals; ordered by start.
+        self._free: list[list[int]] = [[0, total_pages]] if total_pages > 0 else []
         self._allocated: dict[int, int] = {}  # lba -> count
 
     def alloc_pages(self, count: int) -> int:
@@ -54,31 +56,24 @@ class PageAllocator:
             The base LBA.
 
         Raises:
-            IspError: RESOURCE_EXHAUSTED if not enough free pages, or
-                INVALID_RANGE for a non-positive count.
+            IspError: RESOURCE_EXHAUSTED if no contiguous window fits,
+                or INVALID_RANGE for a non-positive count.
         """
         if count <= 0:
             raise IspError(Status.INVALID_RANGE, f"bad page count {count}")
-        if len(self._free) < count:
-            raise IspError(
-                Status.RESOURCE_EXHAUSTED,
-                f"need {count} pages, {len(self._free)} free",
-            )
-        window = heapq.nsmallest(count, self._free)
-        # Blobs are addressed as a contiguous byte window starting at
-        # lba * page_size, so the served pages must be consecutive.
-        if any(b - a != 1 for a, b in zip(window, window[1:])):
-            raise IspError(
-                Status.RESOURCE_EXHAUSTED,
-                "free list fragmented; contiguous window unavailable",
-            )
-        free_set = set(self._free)
-        for lba in window:
-            free_set.remove(lba)
-        self._free = sorted(free_set)
-        heapq.heapify(self._free)
-        self._allocated[window[0]] = count
-        return window[0]
+        for i, (start, end) in enumerate(self._free):
+            if end - start >= count:
+                lba = start
+                if end - start == count:
+                    del self._free[i]
+                else:
+                    self._free[i] = [start + count, end]
+                self._allocated[lba] = count
+                return lba
+        raise IspError(
+            Status.RESOURCE_EXHAUSTED,
+            f"need {count} contiguous pages, none free",
+        )
 
     def free_pages(self, lba: int, count: int) -> None:
         """Free a previously allocated window.
@@ -96,8 +91,20 @@ class PageAllocator:
                 Status.INVALID_RANGE, f"free of unallocated window lba={lba}"
             )
         del self._allocated[lba]
-        for page in range(lba, lba + count):
-            heapq.heappush(self._free, page)
+        start, end = lba, lba + count
+        merged: list[list[int]] = []
+        placed = False
+        for s, e in self._free:
+            if e < start or s > end:
+                if s > end and not placed:
+                    merged.append([start, end])
+                    placed = True
+                merged.append([s, e])
+            else:
+                start, end = min(s, start), max(e, end)
+        if not placed:
+            merged.append([start, end])
+        self._free = merged
 
 
 class IspDevice(ABC):
