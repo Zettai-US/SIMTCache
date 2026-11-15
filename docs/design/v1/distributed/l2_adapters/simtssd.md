@@ -157,6 +157,26 @@ Config: `--l2-adapter '{"type":"simtssd","device_type":"emulator"}'`
   program — firmware acceptance can diff device-observed counters
   against them.
 
+## FEMU integration (hetgpu)
+
+`femu-simtssd/` holds the in-storage engine and its FEMU deployment.
+The compute fabric runs the same kernels on a real GPU: NVRTC compiles
+`simtssd/hetgpu/simtssd_hetgpu_kernels.cu` to PTX and the engine
+launches it via the CUDA driver API — functional execution on
+hardware, NAND/channel timing in FEMU's SSD model.
+
+Primary path: a **CSD shared-library program** — the Zettai-US/FEMU
+fork implements the NVMe Computational Programs command set, so the
+engine ships as `simtssd_csd_plugin.c` (branch `simtssd-hetgpu`,
+`hw/femu/csd/programs/simtssd/`), exporting
+`simtssd_fused_main(FemuCsdArgs *)`: MRS-resolved buffers,
+`cparam1` = KV MRS index, `cparam2` = score scale bits, and the 13
+descriptors in the EXECUTE payload. The emulator selects this fabric
+per deployment with `exec_backend: "gpu"`. A callback-based variant
+(`simtssd_engine.c`, vendor-opcode story for the real FPGA device) is
+kept alongside; both are cross-validated against the Python reference
+by `test_simtssd_femu_engine.py` / `test_simtssd_csd_plugin.py`.
+
 ## References
 
 - MemLLM: arXiv 2610.22579 (MICRO 2026) — end-to-end ISP for
