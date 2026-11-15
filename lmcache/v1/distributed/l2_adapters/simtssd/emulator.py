@@ -30,6 +30,7 @@ from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
     IspError,
     MemoryRange,
     RangeDir,
+    RangeFlags,
     RangeKind,
     Status,
 )
@@ -450,12 +451,16 @@ class EmulatedIspDevice(IspDevice):
             ranges: Operand descriptors.
 
         Raises:
-            IspError: INVALID_RANGE on out-of-bounds NAND windows or
-                missing handles on HOST_DMA write ranges.
+            IspError: INVALID_RANGE on out-of-bounds NAND windows,
+                malformed page-indirect ranges, or missing handles on
+                HOST_DMA write ranges.
         """
         for r in ranges:
             if r.kind == RangeKind.NAND_LBA:
-                self._check_bounds(r.addr, r.length)
+                if r.flags & RangeFlags.PAGE_INDIRECT:
+                    self._validate_page_indirect(r)
+                else:
+                    self._check_bounds(r.addr, r.length)
             if (
                 r.kind == RangeKind.HOST_DMA
                 and (r.dir_ & RangeDir.WRITE)
@@ -464,6 +469,35 @@ class EmulatedIspDevice(IspDevice):
                 raise IspError(
                     Status.INVALID_RANGE, "HOST_DMA write range needs a handle"
                 )
+
+    def _validate_page_indirect(self, r: MemoryRange) -> None:
+        """Validate a ``PAGE_INDIRECT`` NAND range.
+
+        Args:
+            r: The operand descriptor; ``handle`` must carry the u64
+                page-offset table and ``page_bytes`` the per-entry
+                gather size.
+
+        Raises:
+            IspError: INVALID_RANGE on a missing table, zero page
+                size, a table too short for the range, or out-of-range
+                page offsets.
+        """
+        if r.page_bytes <= 0:
+            raise IspError(
+                Status.INVALID_RANGE, "page-indirect range needs page_bytes"
+            )
+        table = _as_offset_list(r.handle)
+        if table is None or not table:
+            raise IspError(Status.INVALID_RANGE, "page-indirect range needs a table")
+        if len(table) * r.page_bytes < r.length:
+            raise IspError(
+                Status.INVALID_RANGE,
+                f"table has {len(table)} pages, need "
+                f"{-(-r.length // r.page_bytes)}",
+            )
+        for off in table:
+            self._check_bounds(int(off), r.page_bytes)
 
     def _make_execute_task(self, tid: int, ops: list, ranges: list[MemoryRange]):
         """Build the closure executing a program.
@@ -522,12 +556,62 @@ def _charge_pcie(dev: EmulatedIspDevice, ranges: list[MemoryRange]) -> None:
         dev._counters["pcie_egress_bytes"] += egress
 
 
+def _as_offset_list(handle: object) -> list[int] | None:
+    """Coerce a page-table handle to a list of int offsets.
+
+    Args:
+        handle: A list/tuple/ndarray/tensor of u64 byte offsets.
+
+    Returns:
+        The offsets as ints, or ``None`` when the handle is absent or
+        not convertible.
+    """
+    if handle is None:
+        return None
+    if hasattr(handle, "tolist"):
+        return [int(v) for v in handle.tolist()]
+    try:
+        return [int(v) for v in handle]
+    except TypeError:
+        return None
+
+
+def _gather_pages(dev: EmulatedIspDevice, r: MemoryRange):
+    """Gather a ``PAGE_INDIRECT`` NAND range through its page table.
+
+    Charges the actual per-page reads (``nand_pages_read``) so the
+    waterfall sees the scattered 16-token page pattern; the logical
+    NAND read bytes stay charged by the ops that consume them.
+
+    Args:
+        dev: The executing device.
+        r: The page-indirect operand descriptor (validated already).
+
+    Returns:
+        A torch tensor of ``r.shape()`` with the gathered bytes.
+    """
+    # Third Party
+    import torch
+
+    table = _as_offset_list(r.handle) or []
+    chunks: list[bytes] = []
+    for off in table:
+        chunks.append(bytes(dev._storage[off : off + r.page_bytes]))
+    raw = b"".join(chunks)[: r.length]
+    with dev._lock:
+        dev._counters["nand_pages_read"] += len(table)
+    t = torch.frombuffer(bytearray(raw), dtype=_torch_dtype(r.dtype))
+    return t.reshape(r.shape())
+
+
 def _materialize(dev: EmulatedIspDevice, ranges: list[MemoryRange]) -> list:
     """Turn descriptors into torch tensors for one execution.
 
-    NAND slices become views into a copy of the backing-store window,
-    HOST_DMA ranges borrow the caller's tensor handles (zero-copy), and
-    DEV_DRAM ranges are freshly allocated fp32 scratch buffers.
+    Direct NAND slices become views into a copy of the backing-store
+    window, ``PAGE_INDIRECT`` NAND ranges gather through their page
+    table, HOST_DMA ranges borrow the caller's tensor handles
+    (zero-copy), and DEV_DRAM ranges are freshly allocated fp32
+    scratch buffers.
 
     Args:
         dev: The executing device.
@@ -543,6 +627,9 @@ def _materialize(dev: EmulatedIspDevice, ranges: list[MemoryRange]) -> list:
     for r in ranges:
         shape = r.shape()
         if r.kind == RangeKind.NAND_LBA:
+            if r.flags & RangeFlags.PAGE_INDIRECT:
+                tensors.append(_gather_pages(dev, r))
+                continue
             raw = bytes(dev._storage[r.addr : r.addr + r.length])
             t = torch.frombuffer(bytearray(raw), dtype=_torch_dtype(r.dtype))
             tensors.append(t.reshape(shape))

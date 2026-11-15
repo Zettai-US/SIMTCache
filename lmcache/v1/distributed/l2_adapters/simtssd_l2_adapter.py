@@ -40,7 +40,15 @@ from lmcache.v1.distributed.l2_adapters.simtssd.emulator import (
     EmulatedDeviceConfig,
     EmulatedIspDevice,
 )
-from lmcache.v1.distributed.l2_adapters.simtssd.protocol import IspError, Status
+from lmcache.v1.distributed.l2_adapters.simtssd.kv_format import (
+    DEFAULT_PAGE_TOKENS,
+    KVFormat,
+)
+from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
+    DtypeId,
+    IspError,
+    Status,
+)
 from lmcache.v1.platform import create_event_notifier
 
 logger = init_logger(__name__)
@@ -147,6 +155,8 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
     - capacity_mb: emulated device capacity in MB (emulator only).
     - dev_path: NVMe character/block device path (nvme only, required).
     - timing_enabled: emulator timing/traffic model toggle.
+    - kv_format: optional SIMT KV geometry enabling the device-native
+      16-token page layout (default page_tokens=16).
     """
 
     def __init__(
@@ -155,11 +165,15 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
         capacity_mb: float = 1024.0,
         dev_path: str = "",
         timing_enabled: bool = False,
+        kv_format: KVFormat | dict | None = None,
     ) -> None:
         self.device_type = device_type
         self.capacity_mb = capacity_mb
         self.dev_path = dev_path
         self.timing_enabled = timing_enabled
+        if isinstance(kv_format, dict):
+            kv_format = self._parse_kv_format(kv_format)
+        self.kv_format = kv_format
         self.max_capacity_bytes = int(capacity_mb * (1 << 20))
 
     @classmethod
@@ -173,8 +187,8 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             The parsed config.
 
         Raises:
-            ValueError: On unknown device type, missing nvme path, or
-                non-positive capacity.
+            ValueError: On unknown device type, missing nvme path,
+                non-positive capacity, or a malformed kv_format.
         """
         device_type = d.get("device_type")
         if device_type not in ("emulator", "nvme"):
@@ -193,7 +207,38 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             capacity_mb=float(capacity_mb),
             dev_path=str(dev_path),
             timing_enabled=timing_enabled,
+            kv_format=cls._parse_kv_format(d.get("kv_format")),
         )
+
+    @classmethod
+    def _parse_kv_format(cls, d: object) -> KVFormat | None:
+        """Parse the optional SIMT KV geometry.
+
+        Args:
+            d: Dict with ``layers``, ``heads``, ``head_dim`` and
+                optional ``dtype_id`` / ``page_tokens`` (default 16),
+                or ``None``.
+
+        Returns:
+            The parsed format, or ``None`` for passthrough layout.
+
+        Raises:
+            ValueError: When the dict is malformed.
+        """
+        if d is None:
+            return None
+        if not isinstance(d, dict):
+            raise ValueError(f"kv_format must be a dict, got {type(d).__name__}")
+        try:
+            return KVFormat(
+                layers=int(d["layers"]),
+                heads=int(d["heads"]),
+                head_dim=int(d["head_dim"]),
+                dtype=DtypeId(int(d.get("dtype_id", DtypeId.FP32))),
+                page_tokens=int(d.get("page_tokens", DEFAULT_PAGE_TOKENS)),
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f"invalid kv_format: {e}") from e
 
     @classmethod
     def help(cls) -> str:
@@ -204,7 +249,10 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             "- capacity_mb (float): emulated capacity in MB"
             " (emulator, default 1024)\n"
             "- dev_path (str): NVMe device path (nvme, required)\n"
-            "- timing_enabled (bool): emulator timing model (default false)"
+            "- timing_enabled (bool): emulator timing model (default false)\n"
+            "- kv_format (dict): SIMT KV geometry {layers, heads, head_dim,"
+            " dtype_id, page_tokens=16} enabling the device-native"
+            " 16-token page layout"
         )
 
 
@@ -224,6 +272,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
         self._lookup_efd = create_event_notifier()
         self._load_efd = create_event_notifier()
         self._entries: dict[ObjectKey, tuple[int, int]] = {}  # key -> (lba, size)
+        self._kv_tables: dict[ObjectKey, dict[tuple[int, int], list[int]]] = {}
         self._locked: dict[ObjectKey, int] = defaultdict(int)
         self._completed_stores: dict[L2TaskId, L2StoreResult] = {}
         self._completed_lookups: dict[L2TaskId, Bitmap] = {}
@@ -295,7 +344,10 @@ class SimtssdL2Adapter(L2AdapterInterface):
         """Queue a store of the given objects into device NAND.
 
         Duplicate keys and objects over capacity are skipped; the
-        result reports only bytes actually written.
+        result reports only bytes actually written. With ``kv_format``
+        configured, payloads must follow the SIMT KV token-major
+        format and a 16-token page-offset table is recorded per
+        (layer, K/V) tensor for page-indirect attention access.
 
         Args:
             keys: Keys to store.
@@ -305,6 +357,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
             The store task id.
         """
         allocations: list[tuple[ObjectKey, int, int, int]] = []
+        tables: dict[ObjectKey, dict[tuple[int, int], list[int]]] = {}
         page_size = self._device.caps().page_size
         with self._lock:
             for idx, (key, obj) in enumerate(zip(keys, objects, strict=True)):
@@ -320,6 +373,9 @@ class SimtssdL2Adapter(L2AdapterInterface):
                     continue
                 self._entries[key] = (lba, size)
                 allocations.append((key, lba, size, idx))
+                if self._config.kv_format is not None:
+                    tables[key] = self._build_kv_tables(key, lba, size)
+            self._kv_tables.update(tables)
         payloads = [
             bytes(objects[idx].byte_array[:size])
             for (_key, _lba, size, idx) in allocations
@@ -451,6 +507,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
         with self._lock:
             for key in keys:
                 entry = self._entries.pop(key, None)
+                self._kv_tables.pop(key, None)
                 if entry is None:
                     continue
                 lba, size = entry
@@ -487,6 +544,72 @@ class SimtssdL2Adapter(L2AdapterInterface):
     def debug_get_device(self) -> IspDevice:
         """Expose the underlying device for compute offload (debug)."""
         return self._device
+
+    def debug_get_kv_table(
+        self, key: ObjectKey, layer: int, kv: int
+    ) -> list[int] | None:
+        """Return the device-native page table of one stored tensor.
+
+        Only populated when ``kv_format`` is configured at store time.
+
+        Args:
+            key: The stored key.
+            layer: Layer index.
+            kv: 0 for K, 1 for V.
+
+        Returns:
+            The u64 byte-offset page table, or ``None`` when absent.
+        """
+        with self._lock:
+            tables = self._kv_tables.get(key)
+        if tables is None:
+            return None
+        return tables.get((layer, kv))
+
+    # --------------------
+    # KV page tables
+    # --------------------
+
+    def _build_kv_tables(
+        self, key: ObjectKey, lba: int, size: int
+    ) -> dict[tuple[int, int], list[int]]:
+        """Build the 16-token page tables for a stored KV blob.
+
+        The blob must follow the SIMT KV token-major format
+        ``[layers][2][heads][tokens][head_dim]``.
+
+        Args:
+            key: The stored key (for error messages).
+            lba: The blob's base LBA.
+            size: Payload byte size.
+
+        Returns:
+            One page-offset table per ``(layer, kv)`` tensor.
+
+        Raises:
+            ValueError: When the payload size does not match the
+                configured geometry.
+        """
+        fmt = self._config.kv_format
+        assert fmt is not None  # callers guard on kv_format
+        token_set_bytes = 2 * fmt.heads * fmt.head_dim * fmt.dtype.itemsize
+        blob_bytes = fmt.layers * token_set_bytes
+        if size % blob_bytes != 0:
+            raise ValueError(
+                f"simtssd adapter: payload for {key} is {size} bytes, not a "
+                f"multiple of the SIMT KV format ({blob_bytes} bytes per token "
+                f"with layers={fmt.layers})"
+            )
+        n_tokens = size // blob_bytes
+        base_offset = lba * self._device.caps().page_size
+        tables: dict[tuple[int, int], list[int]] = {}
+        for layer in range(fmt.layers):
+            for kv in range(2):
+                span = fmt.kv_span(layer, kv, n_tokens)
+                tables[(layer, kv)] = fmt.page_table(
+                    n_tokens, base_offset, tensor_span=span
+                )
+        return tables
 
     # --------------------
     # Worker

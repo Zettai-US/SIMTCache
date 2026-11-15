@@ -97,7 +97,17 @@ class Status(enum.IntEnum):
     DEVICE_ERROR = 5
 
 
-_RANGE_STRUCT = struct.Struct("<BBBB4xQQ8I8x")  # 64 bytes total
+class RangeFlags:
+    """Bit flags for MemoryRange (carried in the descriptor tail)."""
+
+    PAGE_INDIRECT = 1 << 0
+    """``addr``/``handle`` point at a u64 table of per-page byte
+    offsets; the device gathers ``page_bytes`` per entry (MemLLM's
+    KV-cache layout handle in the SQE)."""
+
+
+# kind/dir/ndim/dtype, pad, addr, length, dims, flags, page_bytes, pad
+_RANGE_STRUCT = struct.Struct("<BBBB4xQQ8IHI2x")  # 64 bytes total
 
 
 @dataclass
@@ -105,7 +115,8 @@ class MemoryRange:
     """One operand descriptor for ExecuteProgram.
 
     ``handle`` carries the host-side python object backing a HOST_DMA
-    range (e.g. a torch tensor). It is deliberately excluded from
+    range (e.g. a torch tensor), or the u64 page-offset table for
+    ``PAGE_INDIRECT`` NAND ranges. It is deliberately excluded from
     ``pack()``: on the wire only the address/length travel; the
     emulator uses the handle for zero-copy access.
     """
@@ -116,6 +127,9 @@ class MemoryRange:
     length: int
     dtype: DtypeId
     dims: tuple[int, ...] = ()
+    flags: int = 0
+    page_bytes: int = 0
+    """Bytes gathered per page-table entry when ``PAGE_INDIRECT``."""
     handle: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -145,6 +159,8 @@ class MemoryRange:
             self.addr,
             self.length,
             *dims,
+            self.flags,
+            self.page_bytes,
         )
 
     @classmethod
@@ -165,6 +181,7 @@ class MemoryRange:
         fields = _RANGE_STRUCT.unpack(raw)
         addr, length = fields[4:6]
         dims = fields[6:14]
+        flags, page_bytes = fields[14], fields[15]
         try:
             return cls(
                 kind=RangeKind(fields[0]),
@@ -173,6 +190,8 @@ class MemoryRange:
                 length=length,
                 dtype=DtypeId(fields[3]),
                 dims=tuple(dims[: fields[2]]),
+                flags=flags,
+                page_bytes=page_bytes,
             )
         except ValueError as e:
             raise IspError(Status.INVALID_RANGE, f"invalid range field: {e}") from e

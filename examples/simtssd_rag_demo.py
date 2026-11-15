@@ -31,6 +31,7 @@ from lmcache.v1.distributed.l2_adapters.simtssd.emulator import (
     EmulatedDeviceConfig,
     EmulatedIspDevice,
 )
+from lmcache.v1.distributed.l2_adapters.simtssd.kv_format import KVFormat
 from lmcache.v1.distributed.l2_adapters.simtssd.programs.fused_attn import (
     build_fused_attn_prefill,
 )
@@ -43,6 +44,7 @@ from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
     DtypeId,
     MemoryRange,
     RangeDir,
+    RangeFlags,
     RangeKind,
     Status,
 )
@@ -159,6 +161,18 @@ def run_pipeline(timing: bool = False) -> dict:
     lba = dev.alloc_pages(-(-len(raw) // 4096))
     dev.wait_task(dev.submit_write(lba, raw), timeout_s=30.0)
 
+    # Device-native layout: 16-token pages per (layer, K/V) tensor.
+    fmt = KVFormat(layers=LAYERS, heads=HEADS, head_dim=D_HEAD)
+    tables = {
+        (layer, kv): fmt.page_table(
+            n_ctx,
+            base_offset=lba * 4096,
+            tensor_span=fmt.kv_span(layer, kv, n_ctx),
+        )
+        for layer in range(LAYERS)
+        for kv in range(2)
+    }
+
     positions = select_hkvd(blob, n_ctx)
     n_hkvd = positions.numel()
     q_rows = n_hkvd + N_Q
@@ -217,6 +231,10 @@ def run_pipeline(timing: bool = False) -> dict:
     def device_layer_attention(q, k_app, v_app, layer: int):
         """Run the fused program for one layer on the device.
 
+        The stored K/V are addressed through their device-native
+        16-token page tables (``PAGE_INDIRECT``), so the NAND pass
+        streams exactly the scattered pages of the layer's tensors.
+
         Args:
             q: ``[heads, q_rows, D_head]`` query.
             k_app: Appended K (HKVD recomputed + query rows).
@@ -227,25 +245,26 @@ def run_pipeline(timing: bool = False) -> dict:
             ``[heads, q_rows, D_head]`` attention output.
         """
         o_final = torch.zeros(HEADS, q_rows, D_HEAD)
+
+        def kv_pre_range(kv: int) -> MemoryRange:
+            """A page-indirect NAND range for one layer's K (or V)."""
+            return MemoryRange(
+                kind=RangeKind.NAND_LBA,
+                dir_=RangeDir.READ,
+                addr=0,
+                length=kv_bytes,
+                dtype=DtypeId.FP32,
+                dims=(HEADS, n_ctx, D_HEAD),
+                flags=RangeFlags.PAGE_INDIRECT,
+                page_bytes=fmt.page_bytes,
+                handle=tables[(layer, kv)],
+            )
+
         tid = dev.submit_execute(
             pid,
             [
-                MemoryRange(
-                    kind=RangeKind.NAND_LBA,
-                    dir_=RangeDir.READ,
-                    addr=lba * 4096 + layer * 2 * kv_bytes,
-                    length=kv_bytes,
-                    dtype=DtypeId.FP32,
-                    dims=(HEADS, n_ctx, D_HEAD),
-                ),
-                MemoryRange(
-                    kind=RangeKind.NAND_LBA,
-                    dir_=RangeDir.READ,
-                    addr=lba * 4096 + (layer * 2 + 1) * kv_bytes,
-                    length=kv_bytes,
-                    dtype=DtypeId.FP32,
-                    dims=(HEADS, n_ctx, D_HEAD),
-                ),
+                kv_pre_range(0),
+                kv_pre_range(1),
                 host(k_app, DtypeId.FP32),
                 host(v_app, DtypeId.FP32),
                 host(q, DtypeId.FP32),
