@@ -183,6 +183,7 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
     afdm_view = (ctypes.c_char * len(afdm)).from_buffer(afdm)
 
     class _FemuCsdArgs(ctypes.Structure):
+        _pack_ = 1  # matches FEMU's QEMU_PACKED FemuCsdArgs
         _fields_ = [
             ("numr", ctypes.c_int),
             ("mr_addr", ctypes.POINTER(ctypes.c_void_p)),
