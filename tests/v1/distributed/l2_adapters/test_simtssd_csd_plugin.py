@@ -12,10 +12,12 @@ device is unavailable.
 
 # Standard
 import ctypes
+import os
 import pathlib
 import shutil
 import struct
 import subprocess
+import time
 
 # Third Party
 import pytest
@@ -39,6 +41,53 @@ pytestmark = pytest.mark.skipif(
 
 HEADS, D = 2, 16
 N_CTX, N_HKVD, N_Q = 36, 4, 2
+
+
+@pytest.fixture(scope="module")
+def gpu_server_sock(tmp_path_factory):
+    """Build and run the out-of-process GPU compute server."""
+    tmp = tmp_path_factory.mktemp("simtssd_gpu_server")
+    binp = tmp / "gpu_server"
+    subprocess.run(
+        [
+            "gcc",
+            "-std=c11",
+            "-O1",
+            "-I",
+            str(_ENGINE_DIR),
+            str(_ENGINE_DIR / "gpu_server.c"),
+            "-ldl",
+            "-lm",
+            "-lpthread",
+            "-o",
+            str(binp),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    sock = tmp / "simtssd-gpu.sock"
+    proc = subprocess.Popen(
+        [str(binp)],
+        env={"SIMTSSD_GPU_SOCK": str(sock), "PATH": "/usr/bin:/bin",
+             "LD_LIBRARY_PATH": "/usr/local/cuda/lib64:"
+                                "/usr/local/cuda/targets/x86_64-linux/lib"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    # the plugin reads the socket path from the environment too
+    os.environ["SIMTSSD_GPU_SOCK"] = str(sock)
+    for _ in range(100):
+        if sock.exists():
+            break
+        time.sleep(0.05)
+    try:
+        yield str(sock)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +116,7 @@ def plugin_so(tmp_path_factory):
     return ctypes.CDLL(str(so))
 
 
-def test_csd_plugin_matches_python_reference(plugin_so) -> None:
+def test_csd_plugin_matches_python_reference(plugin_so, gpu_server_sock) -> None:
     """The CSD plugin's fused output equals the host reference."""
     scale = D**-0.5
 
@@ -208,8 +257,11 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
         mr_len=mr_len,
         cparam1=0,
         cparam2=OFF_DESC,
-        data_buffer=None,
-        buffer_len=0,
+        data_buffer=ctypes.cast(
+            ctypes.create_string_buffer(gpu_server_sock.encode()),
+            ctypes.c_void_p,
+        ),
+        buffer_len=len(gpu_server_sock),
     )
 
     lib = plugin_so
