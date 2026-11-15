@@ -1,141 +1,406 @@
 /* SPDX-License-Identifier: Apache-2.0
- * GENERATED from lmcache/v1/distributed/l2_adapters/simtssd/hetgpu/simtssd_hetgpu_kernels.cu by femu-simtssd/gen_kernels_src.sh; keep in sync. */
+ *
+ * SIMT SSD GPU compute server.
+ *
+ * A standalone daemon that owns the CUDA context for the SIMT SSD
+ * hetgpu program: NVRTC-compiles the embedded kernels at startup, then
+ * serves compute requests over a UNIX socket. The FEMU CSD plugin (or
+ * any SIMT SSD backend) ships operand buffers to it and receives the
+ * fused attention output — keeping every trace of CUDA out of the
+ * emulator process (cuInit inside QEMU faults; a separate process is
+ * the supported compute path).
+ *
+ * Request protocol (little-endian):
+ *   u32 magic 'SSDX'; u32 heads, n_ctx, n_hkvd, n_q, d; u32 pad;
+ *   f32 scale;
+ *   then the operand blobs in order: pre_k, pre_v, app_k, app_v, q
+ *   (fp32), positions (int32), mask (uint8 bool, q_rows*ntotal);
+ *   then u32 mask_len followed by the mask bytes is folded into the
+ *   header total instead: the request is length-framed — see below.
+ * Framing: u32 payload_len, then the header + operand bytes; the reply
+ * is u32 status (0 = ok) followed by the O_final fp32 bytes.
+ */
 
-static const char g_src[] =
-"/*\n"
-" * SPDX-License-Identifier: Apache-2.0\n"
-" *\n"
-" * SIMT SSD hetgpu kernels: the in-storage compute fabric of the SIMT\n"
-" * SSD, expressed as CUDA kernels and shipped as PTX. FEMU's controller\n"
-" * (and the host-side emulator) load this PTX through the CUDA driver\n"
-" * API and launch it on a real GPU, so the functional execution runs on\n"
-" * hardware while the SSD-side timing (NAND pages, channels, SRAM\n"
-" * reduction) stays in the device model.\n"
-" *\n"
-" * Semantics must stay bit-compatible with the host interpreter in\n"
-" * lmcache/v1/distributed/l2_adapters/simtssd/emulator.py (fp32,\n"
-" * globally normalized softmax, jagged causal mask).\n"
-" */\n"
-"\n"
-"/*\n"
-" * Compiled at runtime via NVRTC (no host-compiler headers involved),\n"
-" * so the fixed-width types are declared here instead of including\n"
-" * <stdint.h>.\n"
-" */\n"
-"typedef unsigned char uint8_t;\n"
-"\n"
-"__device__ static int hkvd_lookup(const long long *positions, int n_hkvd,\n"
-"                                  int token) {\n"
-"    for (int j = 0; j < n_hkvd; j++) {\n"
-"        if (positions[j] == (long long)token) {\n"
-"            return j;\n"
-"        }\n"
-"    }\n"
-"    return -1;\n"
-"}\n"
-"\n"
-"/*\n"
-" * Stream filter merge: out[h, t, d] merges pre[h, t, d] with app\n"
-" * rows. Row t >= n_ctx is an appended query row; otherwise a HKVD\n"
-" * position pulls the recomputed app row, everything else keeps the\n"
-" * precomputed value.\n"
-" */\n"
-"extern \"C\" __global__ void simtssd_filter_merge(\n"
-"    const float *pre, const float *app, const long long *positions,\n"
-"    float *out, int n_ctx, int n_hkvd, int n_q, int heads, int d) {\n"
-"    int total = n_ctx + n_q;\n"
-"    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n"
-"    long long n = (long long)total * heads * d;\n"
-"    for (; idx < n; idx += (long long)gridDim.x * blockDim.x) {\n"
-"        int t = (int)(idx / ((long long)heads * d));\n"
-"        int rem = (int)(idx % ((long long)heads * d));\n"
-"        int h = rem / d;\n"
-"        int dd = rem % d;\n"
-"        const float *src;\n"
-"        int row;\n"
-"        int src_rows;\n"
-"        if (t >= n_ctx) {\n"
-"            src = app;\n"
-"            row = n_hkvd + (t - n_ctx);\n"
-"            src_rows = n_hkvd + n_q;\n"
-"        } else {\n"
-"            int j = hkvd_lookup(positions, n_hkvd, t);\n"
-"            if (j >= 0) {\n"
-"                src = app;\n"
-"                row = j;\n"
-"                src_rows = n_hkvd + n_q;\n"
-"            } else {\n"
-"                src = pre;\n"
-"                row = t;\n"
-"                src_rows = n_ctx;\n"
-"            }\n"
-"        }\n"
-"        out[((long long)h * total + t) * d + dd] =\n"
-"            src[((long long)h * src_rows + row) * d + dd];\n"
-"    }\n"
-"}\n"
-"\n"
-"/*\n"
-" * Head-batched matmul: out[h, m, n] = scale * a[h, m, k] @ b. When\n"
-" * trans_b is set, b is [h, n, k]; otherwise [h, k, n].\n"
-" */\n"
-"extern \"C\" __global__ void simtssd_matmul(const float *a, const float *b,\n"
-"                                          float *out, int heads, int m,\n"
-"                                          int k, int n, int trans_b,\n"
-"                                          float scale) {\n"
-"    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n"
-"    long long total = (long long)heads * m * n;\n"
-"    for (; idx < total; idx += (long long)gridDim.x * blockDim.x) {\n"
-"        int h = (int)(idx / ((long long)m * n));\n"
-"        int rem = (int)(idx % ((long long)m * n));\n"
-"        int row = rem / n;\n"
-"        int col = rem % n;\n"
-"        const float *ap = a + (long long)h * m * k + (long long)row * k;\n"
-"        const float *bp = b + (long long)h * (trans_b ? (long long)n * k\n"
-"                                                      : (long long)k * n);\n"
-"        float acc = 0.0f;\n"
-"        for (int i = 0; i < k; i++) {\n"
-"            float bv = trans_b ? bp[(long long)col * k + i] : bp[(long long)i * n + col];\n"
-"            acc += ap[i] * bv;\n"
-"        }\n"
-"        out[idx] = acc * scale;\n"
-"    }\n"
-"}\n"
-"\n"
-"/*\n"
-" * Masked row softmax over the last axis (globally normalized, matching\n"
-" * the host interpreter). mask is uint8 [q, n], broadcast over heads.\n"
-" */\n"
-"extern \"C\" __global__ void simtssd_softmax_masked(const float *x,\n"
-"                                                  const uint8_t *mask,\n"
-"                                                  float *out, int heads,\n"
-"                                                  int q, int n) {\n"
-"    int idx = blockIdx.x * blockDim.x + threadIdx.x;\n"
-"    if (idx >= heads * q) {\n"
-"        return;\n"
-"    }\n"
-"    int h = idx / q;\n"
-"    int row = idx % q;\n"
-"    const float *xp = x + (long long)idx * n;\n"
-"    float *op = out + (long long)idx * n;\n"
-"    float m = -1.0f / 0.0f;\n"
-"    for (int j = 0; j < n; j++) {\n"
-"        if (mask[(long long)row * n + j]) {\n"
-"            m = fmaxf(m, xp[j]);\n"
-"        }\n"
-"    }\n"
-"    if (isinf(m)) {\n"
-"        m = 0.0f;\n"
-"    }\n"
-"    float denom = 0.0f;\n"
-"    for (int j = 0; j < n; j++) {\n"
-"        float v = mask[(long long)row * n + j] ? expf(xp[j] - m) : 0.0f;\n"
-"        op[j] = v;\n"
-"        denom += v;\n"
-"    }\n"
-"    float inv = 1.0f / fmaxf(denom, 1e-30f);\n"
-"    for (int j = 0; j < n; j++) {\n"
-"        op[j] *= inv;\n"
-"    }\n"
-"}\n"
-;
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "gpu_server_kernels_src.h"
+
+#define SOCK_PATH_ENV "SIMTSSD_GPU_SOCK"
+#define SOCK_PATH_DEFAULT "/tmp/simtssd-gpu.sock"
+#define MAX_BODY (64u * 1024 * 1024)
+
+static void *libcuda;
+static void *libnvrtc;
+static void *module;
+static void *fn_filter_merge;
+static void *fn_matmul;
+static void *fn_softmax;
+static void *stream;
+
+typedef int (*pfn_culaunch)(void *, unsigned, unsigned, unsigned, unsigned,
+                            unsigned, unsigned, unsigned, void *, void **,
+                            void **);
+typedef int (*pfn_curet)(void *, const void *, unsigned long long,
+                         unsigned long long, void *);
+typedef int (*pfn_cualloc)(void **, unsigned long long);
+typedef int (*pfn_cufree)(void *);
+
+/* CUDA driver + NVRTC bindings via dlopen/dlsym (no dev headers). */
+static int cuda_init(void) {
+    libcuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+    libnvrtc = dlopen("libnvrtc.so.12", RTLD_NOW | RTLD_LOCAL);
+    if (!libnvrtc) {
+        libnvrtc = dlopen("libnvrtc.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!libcuda || !libnvrtc) {
+        fprintf(stderr, "gpu-server: dlopen failed\n");
+        return -1;
+    }
+    int (*cuInit)(unsigned) = dlsym(libcuda, "cuInit");
+    int (*cuDeviceGet)(void *, int) = dlsym(libcuda, "cuDeviceGet");
+    int (*cuCtxSetCurrent)(void *) = dlsym(libcuda, "cuCtxSetCurrent");
+    int (*cuDevicePrimaryCtxRetain)(void **, void *) =
+        dlsym(libcuda, "cuDevicePrimaryCtxRetain");
+    int (*cuStreamCreate)(void **, unsigned) =
+        dlsym(libcuda, "cuStreamCreate");
+    int (*cuModuleLoadData)(void **, const void *) =
+        dlsym(libcuda, "cuModuleLoadData");
+    int (*cuModuleGetFunction)(void **, void *, const char *) =
+        dlsym(libcuda, "cuModuleGetFunction");
+    int (*nvrtcCreateProgram)(void **, const char *, const char *, int,
+                              const char **, const char **) =
+        dlsym(libnvrtc, "nvrtcCreateProgram");
+    int (*nvrtcCompileProgram)(void *, int, const char **) =
+        dlsym(libnvrtc, "nvrtcCompileProgram");
+    int (*nvrtcGetPTXSize)(void *, unsigned long long *) =
+        dlsym(libnvrtc, "nvrtcGetPTXSize");
+    int (*nvrtcGetPTX)(void *, char *) = dlsym(libnvrtc, "nvrtcGetPTX");
+    if (!cuInit || !cuDeviceGet || !cuCtxSetCurrent ||
+        !cuDevicePrimaryCtxRetain || !cuStreamCreate || !cuModuleLoadData ||
+        !cuModuleGetFunction || !nvrtcCreateProgram || !nvrtcCompileProgram ||
+        !nvrtcGetPTXSize || !nvrtcGetPTX) {
+        fprintf(stderr, "gpu-server: symbols missing\n");
+        return -1;
+    }
+    void *dev = NULL;
+    void *ctx = NULL;
+    if (cuInit(0) || cuDeviceGet(&dev, 0) ||
+        cuDevicePrimaryCtxRetain(&ctx, dev) || cuCtxSetCurrent(ctx) ||
+        cuStreamCreate(&stream, 0)) {
+        fprintf(stderr, "gpu-server: CUDA init failed\n");
+        return -1;
+    }
+    void *prog = NULL;
+    char name[] = "simtssd_hetgpu_kernels";
+    char opt0[] = "--std=c++17";
+    char opt1[] = "-arch=compute_80";
+    char *opts[2] = {opt0, opt1};
+    if (nvrtcCreateProgram(&prog, g_src, name, 0, NULL, NULL) ||
+        nvrtcCompileProgram(prog, 2, (const char **)opts)) {
+        fprintf(stderr, "gpu-server: NVRTC compile failed\n");
+        return -1;
+    }
+    unsigned long long ptx_size = 0;
+    if (nvrtcGetPTXSize(prog, &ptx_size)) {
+        return -1;
+    }
+    char *ptx = malloc(ptx_size);
+    if (!ptx || nvrtcGetPTX(prog, ptx)) {
+        return -1;
+    }
+    int rc = cuModuleLoadData(&module, ptx);
+    free(ptx);
+    if (rc || cuModuleGetFunction(&fn_filter_merge, module,
+                                  "simtssd_filter_merge") ||
+        cuModuleGetFunction(&fn_matmul, module, "simtssd_matmul") ||
+        cuModuleGetFunction(&fn_softmax, module, "simtssd_softmax_masked")) {
+        fprintf(stderr, "gpu-server: module load failed\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int launch1(void *fn, const char *name, void **params,
+                   unsigned long long blocks) {
+    pfn_culaunch cuLaunchKernel = dlsym(libcuda, "cuLaunchKernel");
+    if (!cuLaunchKernel) {
+        return -1;
+    }
+    return cuLaunchKernel(fn, (unsigned)blocks, 1, 1, 256, 1, 1, 0, stream,
+                          params, NULL)
+               ? -1
+               : 0;
+}
+
+/* ---- framed socket IO ---- */
+
+static int recv_all(int fd, void *buf, size_t len) {
+    uint8_t *p = buf;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, p + got, len - got);
+        if (n <= 0) {
+            return -1;
+        }
+        got += (size_t)n;
+    }
+    return 0;
+}
+
+static int send_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = buf;
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, p + sent, len - sent);
+        if (n <= 0) {
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+/* Compute one fused-attention request. Body layout:
+ * [0..24)  heads, n_ctx, n_hkvd, n_q, d, pad (u32 each)
+ * [24..28) scale (f32 bits)
+ * then contiguous fp32/i32/bool operand bytes:
+ * pre_k [H,ctx,D], pre_v [H,ctx,D], app_k [H,r,D], app_v [H,r,D],
+ * q [H,r,D], positions i32 [hkvd], mask u8 [r, ctx+q]
+ * where r = hkvd + q. Reply: status u32 + O_final fp32 [H,r,D]. */
+static int compute(const uint8_t *body, uint32_t body_len,
+                   float *out, unsigned long long *out_floats) {
+    if (body_len < 28) {
+        return -1;
+    }
+    uint32_t heads, n_ctx, n_hkvd, n_q, d, pad;
+    float scale;
+    memcpy(&heads, body, 4);
+    memcpy(&n_ctx, body + 4, 4);
+    memcpy(&n_hkvd, body + 8, 4);
+    memcpy(&n_q, body + 12, 4);
+    memcpy(&d, body + 16, 4);
+    memcpy(&pad, body + 20, 4);
+    memcpy(&scale, body + 24, 4);
+    int q_rows = (int)(n_hkvd + n_q);
+    int n_total = (int)(n_ctx + n_q);
+    size_t rows_bytes = (size_t)heads * q_rows * d * 4;
+    size_t kv_bytes = 2ull * heads * n_ctx * d * 4;
+    size_t q_bytes = rows_bytes;
+    size_t pos_bytes = (size_t)n_hkvd * 8;
+    size_t mask_bytes = (size_t)q_rows * n_total;
+    size_t off = 28;
+    const uint8_t *pre = body + off; off += kv_bytes;
+    const uint8_t *app = body + off; off += rows_bytes * 2;
+    const uint8_t *qp = body + off; off += q_bytes;
+    const int *positions = (const int *)(body + off); off += pos_bytes;
+    const uint8_t *mask = body + off; off += mask_bytes;
+    if (off > body_len) {
+        return -1;
+    }
+
+    int (*cuMemAlloc)(void **, unsigned long long) =
+        dlsym(libcuda, "cuMemAlloc_v2");
+    int (*cuMemFree)(void *) = dlsym(libcuda, "cuMemFree_v2");
+    int (*cuMemcpyHtoD)(void *, const void *, unsigned long long,
+                        unsigned long long, void *) =
+        dlsym(libcuda, "cuMemcpyHtoDAsync_v2");
+    int (*cuMemcpyDtoH)(void *, const void *, unsigned long long,
+                        unsigned long long, void *) =
+        dlsym(libcuda, "cuMemcpyDtoHAsync_v2");
+    int (*cuStreamSync)(void *) = dlsym(libcuda, "cuStreamSynchronize");
+    if (!cuMemAlloc || !cuMemFree || !cuMemcpyHtoD || !cuMemcpyDtoH ||
+        !cuStreamSync) {
+        return -1;
+    }
+
+    void *d_pre = NULL;
+    void *d_app = NULL;
+    void *d_q = NULL;
+    void *d_pos = NULL;
+    void *d_mask = NULL;
+    void *d_km = NULL;
+    void *d_vm = NULL;
+    void *d_scores = NULL;
+    void *d_probs = NULL;
+    void *d_out = NULL;
+    if (cuMemAlloc(&d_pre, kv_bytes) ||
+        cuMemAlloc(&d_app, rows_bytes * 2) ||
+        cuMemAlloc(&d_q, q_bytes) ||
+        cuMemAlloc(&d_pos, pos_bytes) ||
+        cuMemAlloc(&d_mask, mask_bytes) ||
+        cuMemAlloc(&d_km, (unsigned long long)heads * n_total * d * 4) ||
+        cuMemAlloc(&d_vm, (unsigned long long)heads * n_total * d * 4) ||
+        cuMemAlloc(&d_scores,
+                   (unsigned long long)heads * q_rows * n_total * 4) ||
+        cuMemAlloc(&d_probs,
+                   (unsigned long long)heads * q_rows * n_total * 4) ||
+        cuMemAlloc(&d_out, rows_bytes)) {
+        fprintf(stderr, "gpu-server: alloc failed\n");
+        goto fail;
+    }
+    if (cuMemcpyHtoD(d_pre, pre, kv_bytes, 0, stream) ||
+        cuMemcpyHtoD(d_app, app, rows_bytes * 2, 0, stream) ||
+        cuMemcpyHtoD(d_q, qp, q_bytes, 0, stream) ||
+        cuMemcpyHtoD(d_pos, positions, pos_bytes, 0, stream) ||
+        cuMemcpyHtoD(d_mask, mask, mask_bytes, 0, stream)) {
+        fprintf(stderr, "gpu-server: H2D failed\n");
+        goto fail;
+    }
+
+    {
+        int hkvd = (int)n_hkvd;
+        int nqq = (int)n_q;
+        int ctx_i = (int)n_ctx;
+        unsigned long long blocks =
+            ((unsigned long long)heads * n_total * d + 255) / 256;
+        void *a = d_pre;
+        void *o = d_km;
+        void *pk[] = {&a, &d_app, &d_pos, &o, &ctx_i, &hkvd, &nqq,
+                      &heads, &d};
+        /* V half of the app blob: [K_app rows][V_app rows] contiguous */
+        void *a2 = d_pre + kv_bytes;
+        void *b2 = d_app + rows_bytes;
+        void *o2 = d_vm;
+        void *pv[] = {&a2, &b2, &d_pos, &o2, &ctx_i, &hkvd, &nqq,
+                      &heads, &d};
+        if (launch1(fn_filter_merge, "filter_k", pk, blocks) ||
+            launch1(fn_filter_merge, "filter_v", pv, blocks)) {
+            goto fail;
+        }
+    }
+    {
+        int tb = 1;
+        int ctx_i = (int)n_ctx;
+        int qr = q_rows;
+        unsigned long long sn =
+            ((unsigned long long)heads * q_rows * n_total + 255) / 256;
+        void *ps[] = {&d_q, &d_km, &d_scores, &heads, &qr, &d,
+                      &ctx_i, &tb, &scale};
+        if (launch1(fn_matmul, "scores", ps, sn)) {
+            goto fail;
+        }
+        void *pm[] = {&d_scores, &d_mask, &d_probs, &heads, &qr, &ctx_i};
+        unsigned long long sm =
+            ((unsigned long long)heads * q_rows + 255) / 256;
+        if (launch1(fn_softmax, "softmax", pm, sm)) {
+            goto fail;
+        }
+        int tb0 = 0;
+        unsigned long long on =
+            ((unsigned long long)heads * q_rows * d + 255) / 256;
+        void *po[] = {&d_probs, &d_vm, &d_out, &heads, &qr, &d,
+                      &ctx_i, &tb0, &scale};
+        if (launch1(fn_matmul, "ofinal", po, on)) {
+            goto fail;
+        }
+    }
+    if (cuStreamSync(stream)) {
+        return -1;
+    }
+    if (cuMemcpyDtoH(out, d_out, rows_bytes, 0, stream)) {
+        return -1;
+    }
+    cuStreamSync(stream);
+    *out_floats = rows_bytes / 4;
+
+    if (d_pre) cuMemFree(d_pre);
+    if (d_app) cuMemFree(d_app);
+    if (d_q) cuMemFree(d_q);
+    if (d_pos) cuMemFree(d_pos);
+    if (d_mask) cuMemFree(d_mask);
+    if (d_km) cuMemFree(d_km);
+    if (d_vm) cuMemFree(d_vm);
+    if (d_scores) cuMemFree(d_scores);
+    if (d_probs) cuMemFree(d_probs);
+    if (d_out) cuMemFree(d_out);
+    return 0;
+
+fail:
+    if (d_pre) cuMemFree(d_pre);
+    if (d_app) cuMemFree(d_app);
+    if (d_q) cuMemFree(d_q);
+    if (d_pos) cuMemFree(d_pos);
+    if (d_mask) cuMemFree(d_mask);
+    if (d_km) cuMemFree(d_km);
+    if (d_vm) cuMemFree(d_vm);
+    if (d_scores) cuMemFree(d_scores);
+    if (d_probs) cuMemFree(d_probs);
+    if (d_out) cuMemFree(d_out);
+    return -1;
+}
+
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    const char *sock_path = getenv(SOCK_PATH_ENV);
+    if (!sock_path || !*sock_path) {
+        sock_path = SOCK_PATH_DEFAULT;
+    }
+    if (cuda_init()) {
+        return 1;
+    }
+    fprintf(stderr, "gpu-server: ready on %s\n", sock_path);
+
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (srv < 0) {
+        return 1;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
+    unlink(sock_path);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) || listen(srv, 4)) {
+        perror("bind/listen");
+        return 1;
+    }
+
+    for (;;) {
+        int fd = accept(srv, NULL, NULL);
+        if (fd < 0) {
+            continue;
+        }
+        uint32_t body_len = 0;
+        if (recv_all(fd, &body_len, 4) || body_len > MAX_BODY) {
+            close(fd);
+            continue;
+        }
+        uint8_t *body = malloc(body_len ? body_len : 1);
+        if (!body || recv_all(fd, body, body_len)) {
+            free(body);
+            close(fd);
+            continue;
+        }
+        /* head geometry from the body prefix */
+        uint32_t heads = 0, n_ctx = 0, n_hkvd = 0, n_q = 0, d = 0;
+        memcpy(&heads, body, 4);
+        memcpy(&n_ctx, body + 4, 4);
+        memcpy(&n_hkvd, body + 8, 4);
+        memcpy(&n_q, body + 12, 4);
+        memcpy(&d, body + 16, 4);
+        size_t out_bytes = (size_t)heads * (n_hkvd + n_q) * d * 4;
+        float *out = malloc(out_bytes);
+        unsigned long long out_floats = 0;
+        uint32_t status = compute(body, body_len, out, &out_floats) ? 1 : 0;
+        uint32_t reply_len = (uint32_t)(4 + out_floats * 4);
+        uint8_t *reply = malloc(reply_len);
+        memcpy(reply, &status, 4);
+        memcpy(reply + 4, out, out_floats * 4);
+        if (send_all(fd, reply, reply_len)) {
+            fprintf(stderr, "gpu-server: reply failed\n");
+        }
+        free(reply);
+        free(out);
+        free(body);
+        close(fd);
+    }
+}
