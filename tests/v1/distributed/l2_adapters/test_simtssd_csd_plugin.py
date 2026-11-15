@@ -2,11 +2,12 @@
 """Cross-validation of the FEMU CSD shared-library plugin (the hetgpu
 engine as FEMU's CSD loads it) against the Python reference.
 
-The test compiles femu-simtssd/simtssd_csd_plugin.c with plain gcc,
-builds the FemuCsdArgs the CSD layer would pass (MRS-resolved buffers +
-packed SIMT SSD descriptors), and compares the fused attention output
-against reference_fused_attention. Skipped when gcc or a CUDA device
-is unavailable.
+The test compiles femu-simtssd/simtssd_csd_plugin.c with plain gcc and
+drives `simtssd_fused_main` with the FemuCsdArgs the CSD layer would
+pass: one AFDM MRS holding the KV blob (16-token pages + page tables),
+the host operand staging regions, and the 13 packed MemoryRange
+descriptors (cparam2 = descriptor offset). Skipped when gcc or a CUDA
+device is unavailable.
 """
 
 # Standard
@@ -79,27 +80,51 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
     q = torch.randn(HEADS, q_rows, D, generator=g)
     positions = torch.tensor([1, 5, 9, 12], dtype=torch.int32)
     mask = build_jagged_mask(positions.to(torch.long), N_CTX, N_Q)
-    o_final = torch.zeros(HEADS, q_rows, D)
-    merged = torch.zeros(HEADS, N_CTX + N_Q, D)
-    scores = torch.zeros(HEADS, q_rows, N_CTX + N_Q)
-    probs = torch.zeros(HEADS, q_rows, N_CTX + N_Q)
+    ofinal_bytes = q_rows * HEADS * D * 4
 
-    # The KV MRS: pre K + pre V + the two page tables, contiguous.
-    kv_len = N_CTX * HEADS * D * 4
+    # Single AFDM layout: [KV blob][tables][app K/V][Q][POS][MASK]
+    # [13 descriptors][O_final], matching the guest embed layout.
     page_bytes = 16 * HEADS * D * 4
+    kv_len = N_CTX * HEADS * D * 4
     blob = torch.cat([pre_k, pre_v]).contiguous()
-    table_k = [i * page_bytes for i in range((N_CTX + 15) // 16)]
-    table_v = [kv_len + off for off in table_k]
-    table_buf = struct.pack(f"<{len(table_k)}Q", *table_k) + struct.pack(
-        f"<{len(table_v)}Q", *table_v
-    )
-    table_off_k = kv_len * 2  # tables live right after K and V
-    nand = bytearray(blob.numpy().tobytes() + table_buf)
-    nand_view = (ctypes.c_char * len(nand)).from_buffer(nand)
-    nand_addr = ctypes.addressof(nand_view)
+    n_pages = (N_CTX + 15) // 16
+    table_k = struct.pack(f"<{n_pages}Q", *[i * page_bytes
+                                            for i in range(n_pages)])
+    table_v = struct.pack(
+        f"<{n_pages}Q", *[kv_len + i * page_bytes for i in range(n_pages)]
+    )  # V pages start at kv_len
+    appk = app_k.numpy().tobytes()
+    appv = app_v.numpy().tobytes()
+    qb = q.numpy().tobytes()
+    posb = positions.numpy().tobytes()
+    maskb = mask.view(torch.uint8).numpy().tobytes()
+
+    off = 0
+    OFF_KV = off
+    off += kv_len  # K tensor
+    off += kv_len  # V tensor
+    OFF_TK = off
+    off += len(table_k)
+    OFF_TV = off
+    off += len(table_v)
+    OFF_APPK = off
+    off += len(appk)
+    OFF_APPV = off
+    off += len(appv)
+    OFF_Q = off
+    off += len(qb)
+    OFF_POS = off
+    off += len(posb)
+    OFF_MASK = off
+    off += len(maskb)
+    OFF_DESC = (off + 7) // 8 * 8
+    off += 13 * 64
+    OFF_OFINAL = (off + 4095) // 4096 * 4096
+    afdm_size = (OFF_OFINAL + ofinal_bytes + 4095) // 4096 * 4096
 
     def pack_range(
-        kind, dir_, addr, length, dims, dtype=DtypeId.FP32, page_bytes_=0, flags=0
+        kind, dir_, addr, length, dims, dtype=DtypeId.FP32,
+        page_bytes_=0, flags=0,
     ):
         """Pack one MemoryRange descriptor."""
         dims = list(dims) + [0] * (8 - len(dims))
@@ -116,82 +141,46 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
             flags,
         )
 
-    def host_ptr(t: torch.Tensor) -> int:
-        """Host address of a tensor's storage."""
-        return int(t.data_ptr())
-
-    # 13 operand descriptors in the fused_attn_prefill role order.
-    ranges = b"".join(
+    descs = b"".join(
         [
-            pack_range(
-                0,
-                1,
-                table_off_k,
-                kv_len,
-                (HEADS, N_CTX, D),
-                page_bytes_=page_bytes,
-                flags=1,
-            ),
-            pack_range(
-                0,
-                1,
-                table_off_k + len(table_buf) // 2,
-                kv_len,
-                (HEADS, N_CTX, D),
-                page_bytes_=page_bytes,
-                flags=1,
-            ),
-            pack_range(2, 1, host_ptr(app_k), app_k.numel() * 4, (HEADS, q_rows, D)),
-            pack_range(2, 1, host_ptr(app_v), app_v.numel() * 4, (HEADS, q_rows, D)),
-            pack_range(2, 1, host_ptr(q), q.numel() * 4, (HEADS, q_rows, D)),
-            pack_range(
-                2,
-                1,
-                host_ptr(positions),
-                positions.numel() * 4,
-                (N_HKVD,),
-                dtype=DtypeId.INT32,
-            ),
-            pack_range(
-                2,
-                1,
-                host_ptr(mask),
-                mask.numel(),
-                tuple(mask.shape),
-                dtype=DtypeId.BOOL,
-            ),
-            pack_range(1, 3, host_ptr(merged), merged.numel() * 4, tuple(merged.shape)),
-            pack_range(1, 3, host_ptr(merged), merged.numel() * 4, tuple(merged.shape)),
-            pack_range(1, 3, host_ptr(scores), scores.numel() * 4, tuple(scores.shape)),
-            pack_range(1, 3, host_ptr(probs), probs.numel() * 4, tuple(probs.shape)),
-            pack_range(
-                1, 3, host_ptr(merged), o_final.numel() * 4, tuple(o_final.shape)
-            ),
-            pack_range(
-                2, 2, host_ptr(o_final), o_final.numel() * 4, (HEADS, q_rows, D)
-            ),
+            pack_range(0, 1, OFF_TK, kv_len, (HEADS, N_CTX, D),
+                       page_bytes_=page_bytes, flags=1),
+            pack_range(0, 1, OFF_TV, kv_len, (HEADS, N_CTX, D),
+                       page_bytes_=page_bytes, flags=1),
+            pack_range(2, 1, OFF_APPK, len(appk), (HEADS, q_rows, D)),
+            pack_range(2, 1, OFF_APPV, len(appv), (HEADS, q_rows, D)),
+            pack_range(2, 1, OFF_Q, len(qb), (HEADS, q_rows, D)),
+            pack_range(2, 1, OFF_POS, len(posb), (N_HKVD,),
+                       dtype=DtypeId.INT32),
+            pack_range(2, 1, OFF_MASK, len(maskb), (q_rows, N_CTX + N_Q),
+                       dtype=DtypeId.BOOL),
+            pack_range(1, 3, OFF_KV, kv_len, (HEADS, N_CTX + N_Q, D)),
+            pack_range(1, 3, OFF_KV, kv_len, (HEADS, N_CTX + N_Q, D)),
+            pack_range(1, 3, OFF_KV, q_rows * (N_CTX + N_Q) * 4,
+                       (HEADS, q_rows, N_CTX + N_Q)),
+            pack_range(1, 3, OFF_KV, q_rows * (N_CTX + N_Q) * 4,
+                       (HEADS, q_rows, N_CTX + N_Q)),
+            pack_range(1, 3, OFF_KV, ofinal_bytes, (HEADS, q_rows, D)),
+            pack_range(2, 2, OFF_OFINAL, ofinal_bytes, (HEADS, q_rows, D)),
         ]
     )
 
-    # FemuCsdArgs: mr_addr[0] is the KV MRS; descriptors 1..12 resolve
-    # to their host buffers through the same array (index = descriptor
-    # index for HOST_DMA/DEV_DRAM kinds).
-    mr_addrs = (ctypes.c_void_p * 13)(
-        nand_addr,  # 0: KV MRS (cparam1)
-        host_ptr(pre_k),  # 1: unused (pre K gathered via pages)
-        host_ptr(app_k),
-        host_ptr(app_v),
-        host_ptr(q),
-        host_ptr(positions),
-        host_ptr(mask),
-        host_ptr(merged),
-        host_ptr(merged),
-        host_ptr(scores),
-        host_ptr(probs),
-        host_ptr(merged),
-        host_ptr(o_final),
-    )
-    mr_lens = (ctypes.c_longlong * 13)(len(nand), *([0] * 12))
+    afdm = bytearray(afdm_size)
+
+    def put(off_, data):
+        afdm[off_:off_ + len(data)] = data
+
+    put(OFF_KV, blob.numpy().tobytes())
+    put(OFF_TK, table_k)
+    put(OFF_TV, table_v)
+    put(OFF_APPK, appk)
+    put(OFF_APPV, appv)
+    put(OFF_Q, qb)
+    put(OFF_POS, posb)
+    put(OFF_MASK, maskb)
+    put(OFF_DESC, descs)
+
+    afdm_view = (ctypes.c_char * len(afdm)).from_buffer(afdm)
 
     class _FemuCsdArgs(ctypes.Structure):
         _fields_ = [
@@ -204,19 +193,22 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
             ("buffer_len", ctypes.c_longlong),
         ]
 
-    # cparam2 carries the score scale as float bits.
-    cparam2 = struct.unpack("<Q", struct.pack("<f4x", scale))[0]
+    mr_addr = ctypes.cast(
+        ctypes.pointer(ctypes.c_void_p(ctypes.addressof(afdm_view))),
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    mr_len = ctypes.cast(
+        ctypes.pointer(ctypes.c_longlong(len(afdm))),
+        ctypes.POINTER(ctypes.c_longlong),
+    )
     args = _FemuCsdArgs(
-        numr=13,
-        mr_addr=ctypes.cast(mr_addrs, ctypes.POINTER(ctypes.c_void_p)),
-        mr_len=ctypes.cast(mr_lens, ctypes.POINTER(ctypes.c_longlong)),
+        numr=1,
+        mr_addr=mr_addr,
+        mr_len=mr_len,
         cparam1=0,
-        cparam2=cparam2,
-        data_buffer=ctypes.cast(
-            (ctypes.c_char * len(ranges)).from_buffer_copy(ranges),
-            ctypes.c_void_p,
-        ),
-        buffer_len=len(ranges),
+        cparam2=OFF_DESC,
+        data_buffer=None,
+        buffer_len=0,
     )
 
     lib = plugin_so
@@ -229,6 +221,10 @@ def test_csd_plugin_matches_python_reference(plugin_so) -> None:
     k_merged = merge_kv(pre_k, app_k, positions.to(torch.long), N_CTX, N_Q)
     v_merged = merge_kv(pre_v, app_v, positions.to(torch.long), N_CTX, N_Q)
     expected = reference_fused_attention(q, k_merged, v_merged, mask, scale)
-    assert torch.allclose(o_final, expected, atol=1e-4), (
-        (o_final - expected).abs().max().item()
+    got = torch.frombuffer(
+        bytearray(afdm[OFF_OFINAL:OFF_OFINAL + ofinal_bytes]),
+        dtype=torch.float32,
+    ).reshape(HEADS, q_rows, D)
+    assert torch.allclose(got, expected, atol=1e-4), (
+        (got - expected).abs().max().item()
     )
