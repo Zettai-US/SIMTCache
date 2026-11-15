@@ -155,6 +155,8 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
     - capacity_mb: emulated device capacity in MB (emulator only).
     - dev_path: NVMe character/block device path (nvme only, required).
     - timing_enabled: emulator timing/traffic model toggle.
+    - exec_backend: emulator primitive execution, "cpu" (torch) or
+      "gpu" (hetgpu PTX kernels on a real GPU; identical math).
     - kv_format: optional SIMT KV geometry enabling the device-native
       16-token page layout (default page_tokens=16).
     """
@@ -165,12 +167,18 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
         capacity_mb: float = 1024.0,
         dev_path: str = "",
         timing_enabled: bool = False,
+        exec_backend: str = "cpu",
         kv_format: KVFormat | dict | None = None,
     ) -> None:
         self.device_type = device_type
         self.capacity_mb = capacity_mb
         self.dev_path = dev_path
         self.timing_enabled = timing_enabled
+        if exec_backend not in ("cpu", "gpu"):
+            raise ValueError(
+                f"exec_backend must be 'cpu' or 'gpu', got {exec_backend!r}"
+            )
+        self.exec_backend = exec_backend
         if isinstance(kv_format, dict):
             kv_format = self._parse_kv_format(kv_format)
         self.kv_format = kv_format
@@ -188,7 +196,8 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
 
         Raises:
             ValueError: On unknown device type, missing nvme path,
-                non-positive capacity, or a malformed kv_format.
+                non-positive capacity, a malformed kv_format, or an
+                unknown exec_backend.
         """
         device_type = d.get("device_type")
         if device_type not in ("emulator", "nvme"):
@@ -202,11 +211,13 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
         if not isinstance(capacity_mb, (int, float)) or capacity_mb <= 0:
             raise ValueError("capacity_mb must be a positive number")
         timing_enabled = bool(d.get("timing_enabled", False))
+        exec_backend = d.get("exec_backend", "cpu")
         return cls(
             device_type=device_type,
             capacity_mb=float(capacity_mb),
             dev_path=str(dev_path),
             timing_enabled=timing_enabled,
+            exec_backend=str(exec_backend),
             kv_format=cls._parse_kv_format(d.get("kv_format")),
         )
 
@@ -250,6 +261,8 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             " (emulator, default 1024)\n"
             "- dev_path (str): NVMe device path (nvme, required)\n"
             "- timing_enabled (bool): emulator timing model (default false)\n"
+            "- exec_backend (str): emulator primitive execution, 'cpu' or"
+            " 'gpu' (hetgpu PTX on a real GPU, default 'cpu')\n"
             "- kv_format (dict): SIMT KV geometry {layers, heads, head_dim,"
             " dtype_id, page_tokens=16} enabling the device-native"
             " 16-token page layout"
@@ -302,6 +315,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
                 EmulatedDeviceConfig(
                     capacity_mb=config.capacity_mb,
                     timing_enabled=config.timing_enabled,
+                    exec_backend=config.exec_backend,
                 )
             )
         # First Party

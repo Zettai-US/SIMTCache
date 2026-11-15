@@ -23,6 +23,10 @@ from lmcache.v1.distributed.l2_adapters.simtssd.programs.reference import (
     merge_kv,
     reference_fused_attention,
 )
+from lmcache.v1.distributed.l2_adapters.simtssd_l2_adapter import (
+    SimtssdL2Adapter,
+    SimtssdL2AdapterConfig,
+)
 from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
     DtypeId,
     MemoryRange,
@@ -173,3 +177,32 @@ def test_exec_backend_validation() -> None:
     """Unknown exec_backend is rejected at config time."""
     with pytest.raises(ValueError):
         EmulatedDeviceConfig(exec_backend="tpu")
+
+
+def test_adapter_config_plumbs_gpu_backend() -> None:
+    """SimtssdL2AdapterConfig.exec_backend reaches the device, and the
+    GPU-backed adapter executes the fused program on the real GPU."""
+    cfg = SimtssdL2AdapterConfig.from_dict(
+        {
+            "device_type": "emulator",
+            "capacity_mb": 2,
+            "exec_backend": "gpu",
+            "kv_format": {"layers": 1, "heads": HEADS, "head_dim": D},
+        }
+    )
+    assert cfg.exec_backend == "gpu"
+    adp = SimtssdL2Adapter(cfg)
+    try:
+        assert adp._device._config.exec_backend == "gpu"
+        o = _run_fused(adp._device, seed=13)
+        assert o.shape == (HEADS, 6, D)
+    finally:
+        adp.close()
+
+
+def test_adapter_config_rejects_bad_backend() -> None:
+    """exec_backend validation happens at config time."""
+    with pytest.raises(ValueError):
+        SimtssdL2AdapterConfig.from_dict(
+            {"device_type": "emulator", "exec_backend": "tpu"}
+        )
