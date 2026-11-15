@@ -281,15 +281,16 @@ static int compute(const uint8_t *body, uint32_t body_len,
     {
         int tb = 1;
         int ctx_i = (int)n_ctx;
+        int total_i = (int)n_total;
         int qr = q_rows;
         unsigned long long sn =
             ((unsigned long long)heads * q_rows * n_total + 255) / 256;
         void *ps[] = {&d_q, &d_km, &d_scores, &heads, &qr, &d,
-                      &ctx_i, &tb, &scale};
+                      &total_i, &tb, &scale};
         if (launch1(fn_matmul, "scores", ps, sn)) {
             goto fail;
         }
-        void *pm[] = {&d_scores, &d_mask, &d_probs, &heads, &qr, &ctx_i};
+        void *pm[] = {&d_scores, &d_mask, &d_probs, &heads, &qr, &total_i};
         unsigned long long sm =
             ((unsigned long long)heads * q_rows + 255) / 256;
         if (launch1(fn_softmax, "softmax", pm, sm)) {
