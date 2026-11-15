@@ -24,7 +24,7 @@ from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
 def test_prefill_program_layout() -> None:
     spec = build_fused_attn_prefill(num_heads=2, head_dim=16, n_ctx=64, n_hkvd=4, n_q=2)
     num_ranges, ops = decode_program(spec.blob)
-    assert num_ranges == spec.num_ranges == 12
+    assert num_ranges == spec.num_ranges == 13
     kinds = [op.kind for op in ops]
     assert kinds == [
         OpKind.FILTER_MERGE,
@@ -54,7 +54,7 @@ def test_prefill_range_roles_and_shapes() -> None:
     assert by_name["MASK"].dtype == DtypeId.BOOL
     assert by_name["O_FINAL"].shape == (2, q_rows, 16)
     assert FUSED_ROLE_Q in spec.role_indices
-    assert spec.role_indices[FUSED_ROLE_O_FINAL] == 11
+    assert spec.role_indices[FUSED_ROLE_O_FINAL] == 12
     assert spec.role_indices[FUSED_ROLE_MASK] == 6
     assert spec.role_indices[FUSED_ROLE_POS] == 5
 

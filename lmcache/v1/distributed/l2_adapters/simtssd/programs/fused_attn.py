@@ -24,7 +24,8 @@ idx  role       kind    dir
 8    V_MERGED   DRAM    RW
 9    SCORES     DRAM    RW
 10   PROBS      DRAM    RW
-11   O_FINAL    HOST    W
+11   O_PART     DRAM    RW
+12   O_FINAL    HOST    W
 ===  =========  ======  ====
 """
 
@@ -139,6 +140,8 @@ def _build_fused(
                   (num_heads, q_rows, n_total)),
         RangeSpec("PROBS", RangeKind.DEV_DRAM, DtypeId.FP32,
                   (num_heads, q_rows, n_total)),
+        RangeSpec("O_PART", RangeKind.DEV_DRAM, DtypeId.FP32,
+                  (num_heads, q_rows, head_dim)),
         RangeSpec(FUSED_ROLE_O_FINAL, RangeKind.HOST_DMA, DtypeId.FP32,
                   (num_heads, q_rows, head_dim), write=True),
     )
@@ -151,8 +154,8 @@ def _build_fused(
     scale = head_dim**-0.5
     b.matmul(dst=9, src_a=4, src_b=7, trans_b=True, scale=scale)
     b.softmax_tile(dst=10, src=9, mask=6, multi_channel=multi_channel)
-    b.matmul(dst=10, src_a=10, src_b=8, multi_channel=multi_channel)
-    b.lse_reduce(dst=11, src=10)
+    b.matmul(dst=11, src_a=10, src_b=8, multi_channel=multi_channel)
+    b.lse_reduce(dst=12, src=11)
 
     return FusedAttnProgramSpec(
         name=name,
