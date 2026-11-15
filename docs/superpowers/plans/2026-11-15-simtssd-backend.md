@@ -25,7 +25,7 @@
 
 **Files:** none created.
 
-- [ ] **Step 1: Verify interpreter, torch, native ext, and test runner**
+- [x] **Step 1: Verify interpreter, torch, native ext, and test runner**
 
 ```bash
 cd /root/lmcache
@@ -46,7 +46,7 @@ Expected: torch version prints; `native OK`; `44 passed`. If the native import f
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/protocol.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_protocol.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -145,7 +145,7 @@ class TestEnums:
         assert DtypeId.BOOL.itemsize == 1
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py
@@ -153,7 +153,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py
 
 Expected: FAIL (`ModuleNotFoundError: ... simtssd`).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 `lmcache/v1/distributed/l2_adapters/simtssd/__init__.py`:
 
@@ -413,7 +413,7 @@ class DeviceCaps:
         )
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py
@@ -421,7 +421,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py
 
 Expected: PASS (all).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/ \
@@ -437,7 +437,7 @@ git commit -s -m "feat: add SIMT SSD protocol descriptors"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/program.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_program.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -509,7 +509,7 @@ class TestBuilder:
         assert ops[1].param == pytest.approx(0.25)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_program.py
@@ -517,7 +517,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_program.py
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 `lmcache/v1/distributed/l2_adapters/simtssd/program.py`:
 
@@ -760,7 +760,7 @@ class ProgramBuilder:
         return encode_program(num_ranges=self.num_ranges, ops=self._ops)
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_program.py
@@ -768,7 +768,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_program.py
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/program.py \
@@ -785,7 +785,7 @@ git commit -s -m "feat: add SIMT SSD program format and builders"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/programs/reference.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_reference.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -845,7 +845,7 @@ def test_reference_matches_sdpa() -> None:
     assert torch.allclose(out, ref, atol=1e-5)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_reference.py
@@ -853,7 +853,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_reference.py
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 `lmcache/v1/distributed/l2_adapters/simtssd/programs/__init__.py`:
 
@@ -960,7 +960,7 @@ def reference_fused_attention(
     return torch.einsum("hqk,hkd->hqd", probs, v_merged)
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_reference.py
@@ -968,7 +968,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_reference.py
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/programs/ \
@@ -984,7 +984,7 @@ git commit -s -m "feat: add SIMT SSD reference attention semantics"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/device.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_device.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -1036,7 +1036,7 @@ class TestIspDeviceAbstract:
             IspDevice()  # type: ignore[abstract]
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_device.py
@@ -1044,7 +1044,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_device.py
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -1302,7 +1302,7 @@ class IspDevice(ABC):
         pass
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_device.py
@@ -1310,7 +1310,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_device.py
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/device.py \
@@ -1326,7 +1326,7 @@ git commit -s -m "feat: add SIMT SSD device contract and page allocator"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/emulator.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_emulator_storage.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -1413,7 +1413,7 @@ def test_concurrent_writes_are_thread_safe(dev: EmulatedIspDevice) -> None:
         assert dev.wait_task(tid, timeout_s=10.0) == Status.OK
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_storage.py
@@ -1421,7 +1421,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_stor
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation (storage half; compute ops land in Task 7)**
+- [x] **Step 3: Write implementation (storage half; compute ops land in Task 7)**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -1837,7 +1837,7 @@ class EmulatedIspDevice(IspDevice):
 > and make `_make_write_task`/`_make_read_task` return `(tid, run)` tuples, with
 > `self._queue.put((tid, ...))` at the submit sites.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_storage.py
@@ -1845,7 +1845,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_stor
 
 Expected: PASS (all six tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/emulator.py \
@@ -1861,7 +1861,7 @@ git commit -s -m "feat: add emulated SIMT SSD device storage path"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/programs/fused_attn.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_fused_program.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -1939,7 +1939,7 @@ def test_decode_program_is_single_row() -> None:
     assert by_name["K_APP"].shape == (2, 1, 16)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_fused_program.py
@@ -1947,7 +1947,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_fused_program
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -2169,7 +2169,7 @@ def build_attn_decode(
                         multi_channel)
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_fused_program.py
@@ -2177,7 +2177,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_fused_program
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/programs/fused_attn.py \
@@ -2194,7 +2194,7 @@ git commit -s -m "feat: add fused attention program builders"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/programs/kv_filter_merge.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_emulator_compute.py`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -2461,7 +2461,7 @@ def test_pcie_counters_are_o1(dev: EmulatedIspDevice) -> None:
 > `tid = dev.submit_execute(...); dev.wait_task(tid, ...)`. Tests must not touch private
 > members (SLF discipline) — fix both before running.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_compute.py
@@ -2470,7 +2470,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_comp
 Expected: FAIL (`NotImplementedError` from `submit_execute`, and missing
 `build_kv_filter_merge`).
 
-- [ ] **Step 3: Implement `kv_filter_merge` builder**
+- [x] **Step 3: Implement `kv_filter_merge` builder**
 
 `lmcache/v1/distributed/l2_adapters/simtssd/programs/kv_filter_merge.py`:
 
@@ -2553,7 +2553,7 @@ def build_kv_filter_merge(
     )
 ```
 
-- [ ] **Step 4: Implement the emulator execute path**
+- [x] **Step 4: Implement the emulator execute path**
 
 Replace the `# ---- execute path` stubs at the bottom of `emulator.py` with:
 
@@ -2888,7 +2888,7 @@ def _split_stripes(dev: EmulatedIspDevice, op, tensors: list, out, n_stripe: int
 > `acc` shapes from `a @ seg_b` directly. The first `with dev._lock:` loop at the end of
 > `_run_program` charges only non-write host ranges once (Q/POS/MASK/K_APP/V_APP/MASK).
 
-- [ ] **Step 5: Run tests to verify they pass**
+- [x] **Step 5: Run tests to verify they pass**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_compute.py \
@@ -2897,7 +2897,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_emulator_comp
 
 Expected: PASS (compute + storage suites green).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd/ \
@@ -2912,7 +2912,7 @@ git commit -s -m "feat: add emulator compute interpreter and fused attention par
 **Files:**
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_ablation.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -3048,7 +3048,7 @@ def test_timing_enabled_positive_simulated_time() -> None:
     dev.close()
 ```
 
-- [ ] **Step 2: Run test to verify it fails or passes**
+- [x] **Step 2: Run test to verify it fails or passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_ablation.py
@@ -3060,7 +3060,7 @@ Expected: PASS only if Task 7's counter wiring already covers these rules; fix
 INT32 vs FP32 (both `is_floating_point` False vs True), simplify it in the test to an
 explicit dtype parameter instead of touching the emulator.
 
-- [ ] **Step 3: Fix counter placement if needed, then commit**
+- [x] **Step 3: Fix counter placement if needed, then commit**
 
 ```bash
 git add tests/v1/distributed/l2_adapters/test_simtssd_ablation.py \
@@ -3076,7 +3076,7 @@ git commit -s -m "test: add MemLLM ablation counter tests for emulator"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd_l2_adapter.py` (config half)
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_adapter_config.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -3135,7 +3135,7 @@ def test_factory_creates_adapter() -> None:
         adapter.close()
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter_config.py
@@ -3143,7 +3143,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter_confi
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation (config + registration; adapter methods in Task 10)**
+- [x] **Step 3: Write implementation (config + registration; adapter methods in Task 10)**
 
 `lmcache/v1/distributed/l2_adapters/simtssd_l2_adapter.py`:
 
@@ -3329,7 +3329,7 @@ def _create_simtssd_adapter(
 register_l2_adapter_factory("simtssd", _create_simtssd_adapter)
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter_config.py
@@ -3337,7 +3337,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter_confi
 
 Expected: PASS (registration + factory + config validation).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd_l2_adapter.py \
@@ -3353,7 +3353,7 @@ git commit -s -m "feat: register simtssd L2 adapter config and factory"
 - Modify: `lmcache/v1/distributed/l2_adapters/simtssd_l2_adapter.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_adapter.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -3549,7 +3549,7 @@ def test_report_status_reports_device(adapter) -> None:
     assert "nand_write_bytes" in status["counters"]
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter.py
@@ -3557,7 +3557,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter.py
 
 Expected: FAIL (adapter methods missing / TypeError).
 
-- [ ] **Step 3: Implement the adapter methods**
+- [x] **Step 3: Implement the adapter methods**
 
 Fill the `SimtssdL2Adapter` body (after `caps()`), following the mock adapter's task
 model but with a plain worker thread and queue:
@@ -3922,7 +3922,7 @@ And add these instance fields in `__init__` (alongside those shown above):
 > implementation unit), matching the repo's tolerance for internal helpers within one
 > module; keep them out of other modules.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter.py \
@@ -3931,7 +3931,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_adapter.py \
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lmcache/v1/distributed/l2_adapters/simtssd_l2_adapter.py \
@@ -3947,7 +3947,7 @@ git commit -s -m "feat: implement simtssd L2 adapter storage path"
 - Create: `lmcache/v1/distributed/l2_adapters/simtssd/nvme_device.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_nvme_device.py`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 # SPDX-License-Identifier: Apache-2.0
@@ -4054,7 +4054,7 @@ def _fake_nvme() -> _FakeNvme:
     dev.close()
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_nvme_device.py
@@ -4062,7 +4062,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_nvme_device.p
 
 Expected: FAIL (module missing).
 
-- [ ] **Step 3: Write implementation**
+- [x] **Step 3: Write implementation**
 
 First, a plan-authoring step executed by the implementer **before writing the file**:
 
@@ -4541,7 +4541,7 @@ class NvmeIspDevice:
 > model over io_uring) is the documented follow-up. Mark the class with a docstring note
 > only — do not add an ABC inheritance that the current sync implementation would violate.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_nvme_device.py
@@ -4551,7 +4551,7 @@ Expected: PASS. If `ctypes.sizeof(NvmePassthruCmd) != 72`, the header transcript
 wrong — re-check `/usr/include/linux/nvme_ioctl.h` (a plan-authoring guard worth adding as
 a module assert: `assert ctypes.sizeof(NvmePassthruCmd) == 72`).
 
-- [ ] **Step 5: Add the size assert and commit**
+- [x] **Step 5: Add the size assert and commit**
 
 Add to the module right after the class definition:
 
@@ -4575,7 +4575,7 @@ git commit -s -m "feat: add NVMe passthrough backend for SIMT SSD protocol"
 - Create: `examples/simtssd_rag_demo.py`
 - Test: `tests/v1/distributed/l2_adapters/test_simtssd_e2e.py`
 
-- [ ] **Step 1: Write the demo module (the pipeline the test imports)**
+- [x] **Step 1: Write the demo module (the pipeline the test imports)**
 
 `examples/simtssd_rag_demo.py`:
 
@@ -4859,7 +4859,7 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 2: Run the demo**
+- [x] **Step 2: Run the demo**
 
 ```bash
 python3 examples/simtssd_rag_demo.py
@@ -4869,7 +4869,7 @@ Expected: `parity: True`, small `max_err` (< 1e-3), counters printed with
 `pcie_egress_bytes == HEADS * q_rows * D_HEAD * 4 * LAYERS` scale output (O(1) in
 context length).
 
-- [ ] **Step 3: Write the E2E test**
+- [x] **Step 3: Write the E2E test**
 
 `tests/v1/distributed/l2_adapters/test_simtssd_e2e.py`:
 
@@ -4915,7 +4915,7 @@ def test_pipeline_with_timing() -> None:
     assert result["counters"]["simulated_time_us"] > 0
 ```
 
-- [ ] **Step 4: Run the E2E tests**
+- [x] **Step 4: Run the E2E tests**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_e2e.py
@@ -4923,7 +4923,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_e2e.py
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add examples/simtssd_rag_demo.py \
@@ -4938,7 +4938,7 @@ git commit -s -m "feat: add MemLLM-style RAG E2E pipeline over emulated SIMT SSD
 **Files:**
 - Create: `docs/design/v1/distributed/l2_adapters/simtssd.md`
 
-- [ ] **Step 1: Write the design doc**
+- [x] **Step 1: Write the design doc**
 
 Condense the spec (`docs/superpowers/specs/2026-11-15-simtssd-backend-design.md`) into
 the mirrored-path design doc, following the style of `docs/design/v1/distributed/l2_adapters/raw_block.md`:
@@ -4958,7 +4958,7 @@ the mirrored-path design doc, following the style of `docs/design/v1/distributed
 5. **Usage** — `--l2-adapter '{"type":"simtssd","device_type":"emulator"}'` example,
    demo invocation, counters interpretation (waterfall).
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add docs/design/v1/distributed/l2_adapters/simtssd.md
@@ -4971,7 +4971,7 @@ git commit -s -m "docs: add SIMT SSD adapter and protocol design doc"
 
 **Files:** none created (fixes only).
 
-- [ ] **Step 1: Run the repo lint gates on new/changed files**
+- [x] **Step 1: Run the repo lint gates on new/changed files**
 
 ```bash
 cd /root/lmcache
@@ -4986,7 +4986,7 @@ pre-commit run --files \
 Expected: all hooks pass (ruff, ruff-format, isort, mypy). Fix findings; the likely
 ones: import section order, line length 88, missing return type hints.
 
-- [ ] **Step 2: Run the full new-test set**
+- [x] **Step 2: Run the full new-test set**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py \
@@ -5005,7 +5005,7 @@ python3 -m pytest -q tests/v1/distributed/l2_adapters/test_simtssd_protocol.py \
 
 Expected: all PASS.
 
-- [ ] **Step 3: Verify no regression in neighboring suites**
+- [x] **Step 3: Verify no regression in neighboring suites**
 
 ```bash
 python3 -m pytest -q tests/v1/distributed/test_mock_l2_adapter.py \
@@ -5016,13 +5016,13 @@ python3 -m pytest -q tests/v1/distributed/test_mock_l2_adapter.py \
 Expected: PASS (factory registry untouched by the new adapter; registration order
 must not break existing tests).
 
-- [ ] **Step 4: Run the demo one more time and record the waterfall**
+- [x] **Step 4: Run the demo one more time and record the waterfall**
 
 ```bash
 python3 examples/simtssd_rag_demo.py --timing
 ```
 
-- [ ] **Step 5: Final commit if any fixes accumulated**
+- [x] **Step 5: Final commit if any fixes accumulated**
 
 ```bash
 git add -A lmcache/v1/distributed/l2_adapters/simtssd* tests/v1/distributed/l2_adapters/ examples/

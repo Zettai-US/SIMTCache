@@ -122,35 +122,54 @@ def _build_fused(
     n_total = n_ctx + n_q
 
     specs: tuple[RangeSpec, ...] = (
-        RangeSpec(FUSED_ROLE_K_PRE, RangeKind.NAND_LBA, DtypeId.FP32,
-                  (num_heads, n_ctx, head_dim)),
-        RangeSpec(FUSED_ROLE_V_PRE, RangeKind.NAND_LBA, DtypeId.FP32,
-                  (num_heads, n_ctx, head_dim)),
+        RangeSpec(
+            FUSED_ROLE_K_PRE,
+            RangeKind.NAND_LBA,
+            DtypeId.FP32,
+            (num_heads, n_ctx, head_dim),
+        ),
+        RangeSpec(
+            FUSED_ROLE_V_PRE,
+            RangeKind.NAND_LBA,
+            DtypeId.FP32,
+            (num_heads, n_ctx, head_dim),
+        ),
         _kv_spec(FUSED_ROLE_K_APP, n_hkvd + n_q, num_heads, head_dim),
         _kv_spec(FUSED_ROLE_V_APP, n_hkvd + n_q, num_heads, head_dim),
         _kv_spec(FUSED_ROLE_Q, q_rows, num_heads, head_dim),
         RangeSpec(FUSED_ROLE_POS, RangeKind.HOST_DMA, DtypeId.INT32, (n_hkvd,)),
-        RangeSpec(FUSED_ROLE_MASK, RangeKind.HOST_DMA, DtypeId.BOOL,
-                  (q_rows, n_total)),
-        RangeSpec("K_MERGED", RangeKind.DEV_DRAM, DtypeId.FP32,
-                  (num_heads, n_total, head_dim)),
-        RangeSpec("V_MERGED", RangeKind.DEV_DRAM, DtypeId.FP32,
-                  (num_heads, n_total, head_dim)),
-        RangeSpec("SCORES", RangeKind.DEV_DRAM, DtypeId.FP32,
-                  (num_heads, q_rows, n_total)),
-        RangeSpec("PROBS", RangeKind.DEV_DRAM, DtypeId.FP32,
-                  (num_heads, q_rows, n_total)),
-        RangeSpec("O_PART", RangeKind.DEV_DRAM, DtypeId.FP32,
-                  (num_heads, q_rows, head_dim)),
-        RangeSpec(FUSED_ROLE_O_FINAL, RangeKind.HOST_DMA, DtypeId.FP32,
-                  (num_heads, q_rows, head_dim), write=True),
+        RangeSpec(FUSED_ROLE_MASK, RangeKind.HOST_DMA, DtypeId.BOOL, (q_rows, n_total)),
+        RangeSpec(
+            "K_MERGED", RangeKind.DEV_DRAM, DtypeId.FP32, (num_heads, n_total, head_dim)
+        ),
+        RangeSpec(
+            "V_MERGED", RangeKind.DEV_DRAM, DtypeId.FP32, (num_heads, n_total, head_dim)
+        ),
+        RangeSpec(
+            "SCORES", RangeKind.DEV_DRAM, DtypeId.FP32, (num_heads, q_rows, n_total)
+        ),
+        RangeSpec(
+            "PROBS", RangeKind.DEV_DRAM, DtypeId.FP32, (num_heads, q_rows, n_total)
+        ),
+        RangeSpec(
+            "O_PART", RangeKind.DEV_DRAM, DtypeId.FP32, (num_heads, q_rows, head_dim)
+        ),
+        RangeSpec(
+            FUSED_ROLE_O_FINAL,
+            RangeKind.HOST_DMA,
+            DtypeId.FP32,
+            (num_heads, q_rows, head_dim),
+            write=True,
+        ),
     )
 
     b = ProgramBuilder(num_ranges=len(specs))
-    b.filter_merge(dst=7, src_pre=0, src_app=2, positions=5, merge_k=True,
-                   merge_v=False)
-    b.filter_merge(dst=8, src_pre=1, src_app=3, positions=5, merge_k=False,
-                   merge_v=True)
+    b.filter_merge(
+        dst=7, src_pre=0, src_app=2, positions=5, merge_k=True, merge_v=False
+    )
+    b.filter_merge(
+        dst=8, src_pre=1, src_app=3, positions=5, merge_k=False, merge_v=True
+    )
     scale = head_dim**-0.5
     b.matmul(dst=9, src_a=4, src_b=7, trans_b=True, scale=scale)
     b.softmax_tile(dst=10, src=9, mask=6, multi_channel=multi_channel)

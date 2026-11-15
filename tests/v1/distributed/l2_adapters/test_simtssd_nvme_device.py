@@ -67,9 +67,7 @@ class _FakeNvme(NvmeIspDevice):
 
 
 def test_vendor_cmd_cdw_layout() -> None:
-    cmd = build_vendor_cmd(
-        opcode=0xC6, nsid=1, cdw10=1, cdw11=2, cdw12=64, data_len=72
-    )
+    cmd = build_vendor_cmd(opcode=0xC6, nsid=1, cdw10=1, cdw11=2, cdw12=64, data_len=72)
     raw = bytes(cmd)
     assert len(raw) == 72
     assert raw[0] == 0xC6

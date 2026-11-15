@@ -12,7 +12,7 @@ from lmcache.v1.distributed.l2_adapters.simtssd.emulator import (
     EmulatedDeviceConfig,
     EmulatedIspDevice,
 )
-from lmcache.v1.distributed.l2_adapters.simtssd.protocol import Status
+from lmcache.v1.distributed.l2_adapters.simtssd.protocol import IspError, Status
 
 
 @pytest.fixture
@@ -50,8 +50,9 @@ def test_write_read_roundtrip(dev: EmulatedIspDevice) -> None:
 
 def test_read_out_of_bounds_fails(dev: EmulatedIspDevice) -> None:
     lba = dev.alloc_pages(1)
-    with pytest.raises(Exception):
+    with pytest.raises(IspError) as exc:
         dev.submit_read(lba, 2 * 4096 + 1, memoryview(bytearray(8192)))
+    assert exc.value.status == Status.INVALID_RANGE
 
 
 def test_write_updates_counters(dev: EmulatedIspDevice) -> None:

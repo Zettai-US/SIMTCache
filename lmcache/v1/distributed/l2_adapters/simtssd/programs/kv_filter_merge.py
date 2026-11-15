@@ -47,25 +47,47 @@ def build_kv_filter_merge(
         The program spec; outputs land in HOST_DMA write ranges 5/6.
     """
     specs = (
-        RangeSpec("K_PRE", RangeKind.NAND_LBA, DtypeId.FP32,
-                  (num_heads, n_ctx, head_dim)),
-        RangeSpec("V_PRE", RangeKind.NAND_LBA, DtypeId.FP32,
-                  (num_heads, n_ctx, head_dim)),
-        RangeSpec("K_APP", RangeKind.HOST_DMA, DtypeId.FP32,
-                  (num_heads, n_hkvd + n_q, head_dim)),
-        RangeSpec("V_APP", RangeKind.HOST_DMA, DtypeId.FP32,
-                  (num_heads, n_hkvd + n_q, head_dim)),
+        RangeSpec(
+            "K_PRE", RangeKind.NAND_LBA, DtypeId.FP32, (num_heads, n_ctx, head_dim)
+        ),
+        RangeSpec(
+            "V_PRE", RangeKind.NAND_LBA, DtypeId.FP32, (num_heads, n_ctx, head_dim)
+        ),
+        RangeSpec(
+            "K_APP",
+            RangeKind.HOST_DMA,
+            DtypeId.FP32,
+            (num_heads, n_hkvd + n_q, head_dim),
+        ),
+        RangeSpec(
+            "V_APP",
+            RangeKind.HOST_DMA,
+            DtypeId.FP32,
+            (num_heads, n_hkvd + n_q, head_dim),
+        ),
         RangeSpec("POS", RangeKind.HOST_DMA, DtypeId.INT32, (n_hkvd,)),
-        RangeSpec("K_OUT", RangeKind.HOST_DMA, DtypeId.FP32,
-                  (num_heads, n_ctx + n_q, head_dim), write=True),
-        RangeSpec("V_OUT", RangeKind.HOST_DMA, DtypeId.FP32,
-                  (num_heads, n_ctx + n_q, head_dim), write=True),
+        RangeSpec(
+            "K_OUT",
+            RangeKind.HOST_DMA,
+            DtypeId.FP32,
+            (num_heads, n_ctx + n_q, head_dim),
+            write=True,
+        ),
+        RangeSpec(
+            "V_OUT",
+            RangeKind.HOST_DMA,
+            DtypeId.FP32,
+            (num_heads, n_ctx + n_q, head_dim),
+            write=True,
+        ),
     )
     b = ProgramBuilder(num_ranges=len(specs))
-    b.filter_merge(dst=5, src_pre=0, src_app=2, positions=4, merge_k=True,
-                   merge_v=False)
-    b.filter_merge(dst=6, src_pre=1, src_app=3, positions=4, merge_k=False,
-                   merge_v=True)
+    b.filter_merge(
+        dst=5, src_pre=0, src_app=2, positions=4, merge_k=True, merge_v=False
+    )
+    b.filter_merge(
+        dst=6, src_pre=1, src_app=3, positions=4, merge_k=False, merge_v=True
+    )
     return FilterMergeProgramSpec(
         name="kv_filter_merge",
         blob=b.build(),

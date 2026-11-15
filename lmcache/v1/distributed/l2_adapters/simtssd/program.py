@@ -304,7 +304,9 @@ class ProgramBuilder:
         Returns:
             Self, for chaining.
         """
-        flags = (OpFlags.MERGE_K if merge_k else 0) | (OpFlags.MERGE_V if merge_v else 0)
+        flags = (OpFlags.MERGE_K if merge_k else 0) | (
+            OpFlags.MERGE_V if merge_v else 0
+        )
         return self.add(
             Op(
                 kind=OpKind.FILTER_MERGE,

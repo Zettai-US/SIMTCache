@@ -70,8 +70,9 @@ def adapter():
 
 def _store_and_wait(adp: SimtssdL2Adapter, keys, payloads) -> None:
     """Submit a store task and wait for its completion."""
-    tid = adp.submit_store_task(keys, cast("list[MemoryObj]",
-                                           [_Buf(p) for p in payloads]))
+    tid = adp.submit_store_task(
+        keys, cast("list[MemoryObj]", [_Buf(p) for p in payloads])
+    )
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
         if tid in adp.pop_completed_store_tasks():

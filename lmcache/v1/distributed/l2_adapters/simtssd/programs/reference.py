@@ -60,9 +60,7 @@ def merge_kv(
     Returns:
         [heads, n_ctx + n_q, d] merged KV.
     """
-    merged = torch.cat(
-        [pre, pre.new_zeros(pre.shape[0], n_q, pre.shape[2])], dim=1
-    )
+    merged = torch.cat([pre, pre.new_zeros(pre.shape[0], n_q, pre.shape[2])], dim=1)
     n_hkvd = ctx_positions.numel()
     merged[:, ctx_positions, :] = app[:, :n_hkvd, :]
     merged[:, n_ctx:, :] = app[:, n_hkvd : n_hkvd + n_q, :]

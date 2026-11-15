@@ -13,6 +13,7 @@ follow-up optimization behind the same ``IspDevice`` interface.
 # Standard
 from dataclasses import dataclass
 import ctypes
+import fcntl
 import os
 
 # First Party
@@ -220,7 +221,7 @@ class NvmeIspDevice(IspDevice):
             OSError: Propagated from the ioctl.
         """
         assert self._fd is not None
-        return ctypes.ioctl(self._fd, NVME_IOCTL_ADMIN_CMD, cmd, True)
+        return fcntl.ioctl(self._fd, NVME_IOCTL_ADMIN_CMD, cmd, True)
 
     def _io_passthru(self, cmd: NvmePassthruCmd) -> int:
         """Issue an I/O passthrough ioctl.
@@ -235,7 +236,7 @@ class NvmeIspDevice(IspDevice):
             OSError: Propagated from the ioctl.
         """
         assert self._fd is not None
-        return ctypes.ioctl(self._fd, NVME_IOCTL_IO_CMD, cmd, True)
+        return fcntl.ioctl(self._fd, NVME_IOCTL_IO_CMD, cmd, True)
 
     # ---- protocol probe ----
 
@@ -532,6 +533,4 @@ class NvmeIspDevice(IspDevice):
         if rc != 0:
             raise IspError(Status.DEVICE_ERROR, f"{what} ioctl rc={rc}")
         if cmd.result & 0x7FFF:
-            raise IspError(
-                Status.DEVICE_ERROR, f"{what} device status {cmd.result:#x}"
-            )
+            raise IspError(Status.DEVICE_ERROR, f"{what} device status {cmd.result:#x}")

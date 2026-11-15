@@ -401,7 +401,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
         task = _LoadTask(
             task_id=self._new_task_id(),
             keys=list(keys),
-            buffers=[obj.byte_array for obj in objects],
+            buffers=[memoryview(obj.byte_array) for obj in objects],
         )
         self._task_queue.put(task)
         return task.task_id
@@ -457,9 +457,7 @@ class SimtssdL2Adapter(L2AdapterInterface):
                 self._device.free_pages(lba, max(-(-size // page_size), 1))
                 freed.append((key, size))
         if freed:
-            self._notify_keys_deleted(
-                [k for k, _ in freed], [s for _, s in freed]
-            )
+            self._notify_keys_deleted([k for k, _ in freed], [s for _, s in freed])
 
     def close(self) -> None:
         """Stop the worker and release the device and event fds."""

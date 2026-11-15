@@ -364,9 +364,7 @@ class EmulatedIspDevice(IspDevice):
             with self._lock:
                 self._counters["nand_write_bytes"] += len(data)
                 if self._config.timing_enabled:
-                    self._counters["simulated_time_us"] += self._nand_time_us(
-                        len(data)
-                    )
+                    self._counters["simulated_time_us"] += self._nand_time_us(len(data))
             self._set_status(tid, Status.OK)
 
         return run

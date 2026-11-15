@@ -64,8 +64,12 @@ def _nand(dev: EmulatedIspDevice, t: torch.Tensor) -> MemoryRange:
     tid = dev.submit_write(lba, raw)
     dev.wait_task(tid, timeout_s=10.0)
     return MemoryRange(
-        kind=RangeKind.NAND_LBA, dir_=RangeDir.READ, addr=lba * 4096,
-        length=len(raw), dtype=DtypeId.FP32, dims=tuple(t.shape),
+        kind=RangeKind.NAND_LBA,
+        dir_=RangeDir.READ,
+        addr=lba * 4096,
+        length=len(raw),
+        dtype=DtypeId.FP32,
+        dims=tuple(t.shape),
     )
 
 
@@ -79,8 +83,12 @@ def _dram(shape: tuple[int, ...]) -> MemoryRange:
         The operand descriptor.
     """
     return MemoryRange(
-        kind=RangeKind.DEV_DRAM, dir_=RangeDir.READ | RangeDir.WRITE, addr=0,
-        length=0, dtype=DtypeId.FP32, dims=shape,
+        kind=RangeKind.DEV_DRAM,
+        dir_=RangeDir.READ | RangeDir.WRITE,
+        addr=0,
+        length=0,
+        dtype=DtypeId.FP32,
+        dims=shape,
     )
 
 

@@ -226,8 +226,12 @@ def test_pcie_counters_are_o1(dev: EmulatedIspDevice) -> None:
     mask = build_jagged_mask(positions.to(torch.long), n_ctx, n_q)
     o_final = torch.zeros(HEADS, q_rows, D)
     zero_pre = MemoryRange(
-        kind=RangeKind.NAND_LBA, dir_=RangeDir.READ, addr=0,
-        length=HEADS * n_ctx * D * 4, dtype=DtypeId.FP32, dims=(HEADS, n_ctx, D),
+        kind=RangeKind.NAND_LBA,
+        dir_=RangeDir.READ,
+        addr=0,
+        length=HEADS * n_ctx * D * 4,
+        dtype=DtypeId.FP32,
+        dims=(HEADS, n_ctx, D),
     )
     ranges = [
         zero_pre,

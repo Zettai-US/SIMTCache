@@ -231,15 +231,19 @@ def run_pipeline(timing: bool = False) -> dict:
             pid,
             [
                 MemoryRange(
-                    kind=RangeKind.NAND_LBA, dir_=RangeDir.READ,
+                    kind=RangeKind.NAND_LBA,
+                    dir_=RangeDir.READ,
                     addr=lba * 4096 + layer * 2 * kv_bytes,
-                    length=kv_bytes, dtype=DtypeId.FP32,
+                    length=kv_bytes,
+                    dtype=DtypeId.FP32,
                     dims=(HEADS, n_ctx, D_HEAD),
                 ),
                 MemoryRange(
-                    kind=RangeKind.NAND_LBA, dir_=RangeDir.READ,
+                    kind=RangeKind.NAND_LBA,
+                    dir_=RangeDir.READ,
                     addr=lba * 4096 + (layer * 2 + 1) * kv_bytes,
-                    length=kv_bytes, dtype=DtypeId.FP32,
+                    length=kv_bytes,
+                    dtype=DtypeId.FP32,
                     dims=(HEADS, n_ctx, D_HEAD),
                 ),
                 host(k_app, DtypeId.FP32),
