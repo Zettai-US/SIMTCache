@@ -40,9 +40,17 @@ from lmcache.v1.distributed.l2_adapters.simtssd.emulator import (
     EmulatedDeviceConfig,
     EmulatedIspDevice,
 )
+from lmcache.v1.distributed.l2_adapters.simtssd.femu_device import (
+    FemuDeviceConfig,
+    FemuIspDevice,
+)
 from lmcache.v1.distributed.l2_adapters.simtssd.kv_format import (
     DEFAULT_PAGE_TOKENS,
     KVFormat,
+)
+from lmcache.v1.distributed.l2_adapters.simtssd.nvme_device import (
+    NvmeDeviceConfig,
+    NvmeIspDevice,
 )
 from lmcache.v1.distributed.l2_adapters.simtssd.protocol import (
     DtypeId,
@@ -151,9 +159,10 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
     """Config for the SIMT SSD L2 adapter.
 
     Fields:
-    - device_type: "emulator" or "nvme".
-    - capacity_mb: emulated device capacity in MB (emulator only).
-    - dev_path: NVMe character/block device path (nvme only, required).
+    - device_type: "emulator", "nvme", or "femu" (SLM/CP).
+    - capacity_mb: storage budget in MB (emulator or FEMU, including staging).
+    - dev_path: NVMe path, or FEMU SLM generic node (required for devices).
+    - compute_path: FEMU CP generic node on the same controller.
     - timing_enabled: emulator timing/traffic model toggle.
     - exec_backend: emulator primitive execution, "cpu" (torch) or
       "gpu" (hetgpu PTX kernels on a real GPU; identical math).
@@ -169,10 +178,12 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
         timing_enabled: bool = False,
         exec_backend: str = "cpu",
         kv_format: KVFormat | dict | None = None,
+        compute_path: str = "",
     ) -> None:
         self.device_type = device_type
         self.capacity_mb = capacity_mb
         self.dev_path = dev_path
+        self.compute_path = compute_path
         self.timing_enabled = timing_enabled
         if exec_backend not in ("cpu", "gpu"):
             raise ValueError(
@@ -195,18 +206,21 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             The parsed config.
 
         Raises:
-            ValueError: On unknown device type, missing nvme path,
+            ValueError: On unknown device type, missing device paths,
                 non-positive capacity, a malformed kv_format, or an
                 unknown exec_backend.
         """
         device_type = d.get("device_type")
-        if device_type not in ("emulator", "nvme"):
+        if device_type not in ("emulator", "nvme", "femu"):
             raise ValueError(
-                f"device_type must be 'emulator' or 'nvme', got {device_type!r}"
+                f"device_type must be emulator, nvme or femu, got {device_type!r}"
             )
         dev_path = d.get("dev_path", "")
-        if device_type == "nvme" and not dev_path:
-            raise ValueError("dev_path is required for device_type 'nvme'")
+        if device_type in ("nvme", "femu") and not dev_path:
+            raise ValueError(f"dev_path is required for device_type {device_type!r}")
+        compute_path = d.get("compute_path", "")
+        if device_type == "femu" and not compute_path:
+            raise ValueError("compute_path is required for device_type 'femu'")
         capacity_mb = d.get("capacity_mb", 1024.0)
         if not isinstance(capacity_mb, (int, float)) or capacity_mb <= 0:
             raise ValueError("capacity_mb must be a positive number")
@@ -216,6 +230,7 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
             device_type=device_type,
             capacity_mb=float(capacity_mb),
             dev_path=str(dev_path),
+            compute_path=str(compute_path),
             timing_enabled=timing_enabled,
             exec_backend=str(exec_backend),
             kv_format=cls._parse_kv_format(d.get("kv_format")),
@@ -256,10 +271,11 @@ class SimtssdL2AdapterConfig(L2AdapterConfigBase):
         """Return CLI help text for the config fields."""
         return (
             "Simtssd L2 adapter config fields:\n"
-            "- device_type (str): 'emulator' or 'nvme' (required)\n"
+            "- device_type (str): 'emulator', 'nvme', or 'femu' (required)\n"
             "- capacity_mb (float): emulated capacity in MB"
-            " (emulator, default 1024)\n"
-            "- dev_path (str): NVMe device path (nvme, required)\n"
+            " (emulator/FEMU including staging, default 1024)\n"
+            "- dev_path (str): NVMe or FEMU SLM generic node (required)\n"
+            "- compute_path (str): FEMU CP generic node (femu, required)\n"
             "- timing_enabled (bool): emulator timing model (default false)\n"
             "- exec_backend (str): emulator primitive execution, 'cpu' or"
             " 'gpu' (hetgpu PTX on a real GPU, default 'cpu')\n"
@@ -318,12 +334,14 @@ class SimtssdL2Adapter(L2AdapterInterface):
                     exec_backend=config.exec_backend,
                 )
             )
-        # First Party
-        from lmcache.v1.distributed.l2_adapters.simtssd.nvme_device import (
-            NvmeDeviceConfig,
-            NvmeIspDevice,
-        )
-
+        if config.device_type == "femu":
+            return FemuIspDevice(
+                FemuDeviceConfig(
+                    dev_path=config.dev_path,
+                    compute_path=config.compute_path,
+                    capacity_bytes=config.max_capacity_bytes,
+                )
+            )
         return NvmeIspDevice(NvmeDeviceConfig(dev_path=config.dev_path))
 
     def caps(self):

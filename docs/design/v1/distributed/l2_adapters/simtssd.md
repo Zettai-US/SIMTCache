@@ -157,25 +157,94 @@ Config: `--l2-adapter '{"type":"simtssd","device_type":"emulator"}'`
   program — firmware acceptance can diff device-observed counters
   against them.
 
-## FEMU integration (hetgpu)
+## FEMU integration (hetGPU)
 
-`femu-simtssd/` holds the in-storage engine and its FEMU deployment.
-The compute fabric runs the same kernels on a real GPU: NVRTC compiles
-`simtssd/hetgpu/simtssd_hetgpu_kernels.cu` to PTX and the engine
-launches it via the CUDA driver API — functional execution on
-hardware, NAND/channel timing in FEMU's SSD model.
+`FemuIspDevice` (`device_type: "femu"`) implements the same storage, program
+and one-shot task-completion interface over FEMU's SLM/CP command sets.
+`dev_path` selects the SLM generic namespace node; `compute_path` selects CP.
+The device discovers their namespace IDs with `NVME_IOCTL_ID`, validates CSI
+with Identify and checks the configured capacity against SLM. One adapter
+exclusively owns both namespaces and CP
+program slots 2–15. A lock serializes storage, allocation, compute and close.
 
-Primary path: a **CSD shared-library program** — the Zettai-US/FEMU
-fork implements the NVMe Computational Programs command set, so the
-engine ships as `simtssd_csd_plugin.c` (branch `simtssd-hetgpu`,
-`hw/femu/csd/programs/simtssd/`), exporting
-`simtssd_fused_main(FemuCsdArgs *)`: MRS-resolved buffers,
-`cparam1` = KV MRS index, `cparam2` = score scale bits, and the 13
-descriptors in the EXECUTE payload. The emulator selects this fabric
-per deployment with `exec_backend: "gpu"`. A callback-based variant
-(`simtssd_engine.c`, vendor-opcode story for the real FPGA device) is
-kept alongside; both are cross-validated against the Python reference
-by `test_simtssd_femu_engine.py` / `test_simtssd_csd_plugin.py`.
+Storage uses SLM Write (`0x05`) and Read (`0x02`) with byte offsets and lengths,
+dword padding, and 4 KiB transfers. KV and temporary execution staging share
+one page allocator. Staging holds host operands, indirect tables, descriptors
+and output; its pages are reclaimed on success and failure. Existing KV stays
+in SLM. Counters report SLM read/write bytes and successful executions.
+
+CP snapshots each registered range twice, then scans it for changed bytes.
+Registering unused capacity therefore costs time even for a single 16-token
+KV page. On execution, the adapter registers the page-rounded prefix from zero
+through the highest referenced KV byte, resident page-table byte, or staging
+byte. A host page-offset list is inspected directly; a resident SLM table is
+read before registration. Every referenced span must fit the namespace,
+including the partial final page. Offsets keep their existing absolute SLM
+meaning. Gaps below the highest address are still included: this optimization
+does not compact fragmented allocations or provide zero-copy access.
+
+One registration is reused while that prefix length is unchanged; a changed
+length unregisters and recreates it under the device lock. Registration failure
+leaves no cached ID and frees staging, allowing a subsequent retry. Close
+handles storage-only instances without registering memory. `cp_range_bytes`
+sums the registered span over successful executions (FEMU makes two snapshots
+of each span); `cp_mrs_registrations` counts creations. Neither measures physical
+CXL link bytes.
+
+The program registry accepts only the canonical fused-attention operation
+sequence. CP Load (`0x85`, shared-library type `0xc3`) and Activate (`0x88`)
+install `libsimtssd_fused.so:simtssd_fused_main`. CP Execute (`0x01`) names a
+registered MRS (`0x89`), avoiding inline CP DLEN in reserved command dword 4,
+which Linux passthrough cannot populate. Completion DWORD 0 is command-specific
+data (MRS ID, byte count, program return value); the ioctl return value carries
+NVMe status. It must not be interpreted uniformly as an error field.
+
+```text
+SimtssdL2Adapter -> FemuIspDevice -> SLM KV + CP MRS/Execute
+                                            |
+                           simtssd_fused_main(FemuCsdArgs*)
+                                            |
+                               UNIX socket -> gpu_server
+                                                 |
+                                      hetGPU libnvcuda.so
+```
+
+The plugin receives resolved memory ranges. `cparam1` selects the range and
+`cparam2` locates the 13 descriptors within it; all operand/page-table offsets
+are relative to that range. AFDM and SLM use the same plugin ABI. The plugin
+validates offsets, shapes and lengths and commits output only after receiving
+a complete successful reply. The GPU server uses the shared kernel source,
+converts wire int32 positions to kernel int64, and selects the driver through
+`SIMTSSD_CUDA_LIBRARY`. An explicit library failure never selects another driver.
+The validated hetGPU target is NVIDIA on RTX 5090; other targets are unverified.
+
+The single-request GPU server keeps ten scratch buffers, growing each only
+when the validated operand geometry requires it and releasing them at shutdown.
+Each buffer is bounded to 64 MiB; retained memory is bounded by the sum of their
+individual high-water marks across requests. Successful computation synchronizes
+once before copying the output. Failed launches synchronize before returning,
+so later requests cannot resize buffers still referenced by earlier work. This
+removes per-request device allocation/free and the redundant success-path sync.
+
+`femu-simtssd/bench_cxl.py` generates decode fixtures with 16-token KV pages and
+measures a real guest's operand/table/descriptor writes, CP Execute, and output
+read. Every iteration clears output first and verifies numerical parity after
+timing, forcing FEMU's changed-byte commit even with repeated inputs. JSON stores
+raw samples, warmup count, MRS size, per-stage statistics, and driver/server/QEMU
+hashes. Registration and initial KV upload are outside steady-state timing;
+Python orchestration and a complete model forward pass are not measured.
+
+This is functional NVMe SLM offload, without CXL Type-3/DAX coherency, direct CMB
+mapping or NAND timing. Host operands must be contiguous CPU buffers; attention
+is FP32 with the canonical score scale. The socket has 30-second I/O timeouts
+and a 64 MiB frame/per-scratch bound. `simtssd_engine.c` remains a separate
+callback engine for the `0xC6` vendor-protocol integration.
+
+See `femu-simtssd/README.md` and the user guide
+`docs/source/developer_guide/simtssd_femu.rst` for deployment. Tests compile the
+plugin/server and exercise them through hetGPU; Python device tests intercept
+only ioctls. `test_cxl_csd.sh` additionally boots a real Linux/FEMU guest and
+requires numerical parity through both AFDM and SLM/CP.
 
 ## References
 

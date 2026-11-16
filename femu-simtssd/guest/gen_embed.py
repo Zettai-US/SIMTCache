@@ -1,142 +1,142 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Generates femu-simtssd/guest/simtssd_embed.h: the deterministic
-test data and the expected O_final (from the Python reference), plus
-the AFDM layout constants the guest test uses."""
+"""Generate deterministic guest operands and expected FP32 attention output.
 
+Run with an installed SIMTCache package: python femu-simtssd/guest/gen_embed.py.
+"""
+
+# Standard
+from pathlib import Path
+import argparse
 import struct
-import sys
-import pathlib
 
+# Third Party
 import torch
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+# First Party
 from lmcache.v1.distributed.l2_adapters.simtssd.programs.reference import (
     build_jagged_mask,
     merge_kv,
     reference_fused_attention,
 )
 
-HEADS, D = 2, 16
-N_CTX, N_HKVD, N_Q = 36, 4, 2
-QROWS = N_HKVD + N_Q
-PAGE_TOKENS = 16
-PAGE_BYTES = PAGE_TOKENS * HEADS * D * 4
-KV_LEN = N_CTX * HEADS * D * 4
-SCALE = D ** -0.5
 
-g = torch.Generator().manual_seed(31)
-q_rows = QROWS
-pre_k = torch.randn(HEADS, N_CTX, D, generator=g)
-pre_v = torch.randn(HEADS, N_CTX, D, generator=g)
-app_k = torch.randn(HEADS, q_rows, D, generator=g)
-app_v = torch.randn(HEADS, q_rows, D, generator=g)
-q = torch.randn(HEADS, q_rows, D, generator=g)
-positions = torch.tensor([1, 5, 9, 12], dtype=torch.int32)
-mask = build_jagged_mask(positions.to(torch.long), N_CTX, N_Q)
+def byte_array(name: str, data: bytes) -> str:
+    """Format raw tensor bytes as a C array.
 
-blob = torch.cat([pre_k, pre_v]).contiguous()
-kv_bytes = blob.numpy().tobytes()
-page_bytes = PAGE_BYTES
-n_pages = (N_CTX + PAGE_TOKENS - 1) // PAGE_TOKENS
-table_k = struct.pack(f"<{n_pages}Q", *[i * page_bytes for i in range(n_pages)])
-table_v = struct.pack(f"<{n_pages}Q",
-                      *[KV_LEN + i * page_bytes for i in range(n_pages)])
-appk = app_k.contiguous().numpy().tobytes()
-appv = app_v.contiguous().numpy().tobytes()
-qb = q.contiguous().numpy().tobytes()
-posb = positions.contiguous().numpy().tobytes()
-maskb = mask.contiguous().view(torch.uint8).numpy().tobytes()
+    Args:
+        name: C identifier for the array.
+        data: Tensor or memory image bytes.
 
-off = 0
-OFF_KV = off; off += 2 * KV_LEN  # K and V tensors
-OFF_TK = off; off += len(table_k)
-OFF_TV = off; off += len(table_v)
-OFF_APPK = off; off += len(appk)
-OFF_APPV = off; off += len(appv)
-OFF_Q = off; off += len(qb)
-OFF_POS = off; off += len(posb)
-OFF_MASK = off; off += len(maskb)
-OFINAL_BYTES = q_rows * HEADS * D * 4
-OFF_DESC = (off + 7) // 8 * 8; off += 13 * 64
-OFF_OFINAL = (off + 4095) // 4096 * 4096
-AFDM_SIZE = (OFF_OFINAL + OFINAL_BYTES + 4095) // 4096 * 4096
+    Returns:
+        A static unsigned-char declaration, preserving the exact bytes.
+    """
+    rows = [
+        "    " + ", ".join(f"0x{x:02x}" for x in data[i : i + 16]) + ","
+        for i in range(0, len(data), 16)
+    ]
+    return f"static const unsigned char {name}[] = {{\n" + "\n".join(rows) + "\n};"
 
 
-merged_k = merge_kv(pre_k, app_k, positions.to(torch.long), N_CTX, N_Q)
-merged_v = merge_kv(pre_v, app_v, positions.to(torch.long), N_CTX, N_Q)
-expected = reference_fused_attention(q, merged_k, merged_v, mask, SCALE)
-expected_bytes = expected.contiguous().numpy().tobytes()
+def main() -> None:
+    """Generate a deterministic 16-token-page fixture for the requested geometry.
 
-# zero pad to the descriptor offset, then reserve 13 * 64 descriptor
-# bytes (filled in by the guest's build_descs before WRITE_AFDM)
-write_data = (kv_bytes + table_k + table_v + appk + appv + qb + posb +
-              maskb)
-assert OFF_DESC >= len(write_data)
-write_data += bytes(OFF_DESC - len(write_data))
-write_data += bytes(13 * 64)
+    CLI options select the context, heads, head dimension and decode workload.
+    The default output is the checked-in correctness fixture; benchmarks should
+    use --output to keep their larger generated headers in the build directory.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--heads", type=int, default=2)
+    parser.add_argument("--head-dim", type=int, default=16)
+    parser.add_argument("--context", type=int, default=36)
+    parser.add_argument("--decode", action="store_true")
+    parser.add_argument(
+        "--output", type=Path, default=Path(__file__).with_name("simtssd_embed.h")
+    )
+    args = parser.parse_args()
+    heads, d, ctx = args.heads, args.head_dim, args.context
+    hkvd, nq = (0, 1) if args.decode else (4, 2)
+    if min(heads, d, ctx) <= 0 or (hkvd and ctx < 13):
+        parser.error("positive geometry required; prefill needs context >= 13")
+    rows = hkvd + nq
+    g = torch.Generator().manual_seed(31)
+    pre_k, pre_v = [torch.randn(heads, ctx, d, generator=g) for _ in range(2)]
+    app_k, app_v, q = [torch.randn(heads, rows, d, generator=g) for _ in range(3)]
+    positions = torch.tensor([1, 5, 9, 12][:hkvd], dtype=torch.int32)
+    mask = build_jagged_mask(positions.long(), ctx, nq)
+    page_bytes = 16 * heads * d * 4
+    kv_len = pre_k.numel() * 4
+    n_pages = (kv_len + page_bytes - 1) // page_bytes
+    table_k = struct.pack(f"<{n_pages}Q", *[i * page_bytes for i in range(n_pages)])
+    table_v = struct.pack(
+        f"<{n_pages}Q", *[kv_len + i * page_bytes for i in range(n_pages)]
+    )
+    data = bytearray(pre_k.numpy().tobytes() + pre_v.numpy().tobytes())
+    offsets: dict[str, int] = {}
+    for name, raw in (
+        ("TABLE_K_OFF", table_k),
+        ("TABLE_V_OFF", table_v),
+        ("OFF_APPK", app_k.numpy().tobytes()),
+        ("OFF_APPV", app_v.numpy().tobytes()),
+        ("OFF_Q", q.numpy().tobytes()),
+        ("OFF_POS", positions.numpy().tobytes()),
+        ("OFF_MASK", mask.numpy().tobytes()),
+    ):
+        offsets[name] = len(data)
+        data.extend(raw)
+    desc_offset = (len(data) + 7) // 8 * 8
+    data.extend(bytes(desc_offset - len(data) + 13 * 64))
+    output_offset = (len(data) + 4095) // 4096 * 4096
+    output_bytes = q.numel() * 4
+    capacity = (output_offset + output_bytes + 4095) // 4096 * 4096
+    if capacity > 16 * 1024 * 1024:
+        parser.error("fixture exceeds the VM runner's 16 MiB SLM namespace")
+    expected = reference_fused_attention(
+        q,
+        merge_kv(pre_k, app_k, positions.long(), ctx, nq),
+        merge_kv(pre_v, app_v, positions.long(), ctx, nq),
+        mask,
+        d**-0.5,
+    )
+    constants = {
+        "HEADS": heads,
+        "D": d,
+        "NCTX": ctx,
+        "QROWS": rows,
+        "NHKVD": hkvd,
+        "NTOT": ctx + nq,
+        "PAGE_BYTES": page_bytes,
+        "KV_LEN": kv_len,
+        "APP_BYTES": output_bytes,
+        "Q_BYTES": output_bytes,
+        "MASK_BYTES": mask.numel(),
+        **offsets,
+        "OFF_DESC": desc_offset,
+        "ADDR_OFINAL": output_offset,
+        "OFINAL_BYTES": output_bytes,
+        "OFINAL_FLOATS": output_bytes // 4,
+        "WRITE_LEN": len(data),
+        "AFDM_SIZE": capacity,
+    }
+    header = [
+        "/* SPDX-License-Identifier: Apache-2.0",
+        " * GENERATED by femu-simtssd/guest/gen_embed.py - do not edit. */",
+        "",
+        '#define EMB_PROGRAM_NAME "libsimtssd_fused.so\\0simtssd_fused_main"',
+        *[f"#define EMB_{key} {value}" for key, value in constants.items()],
+        "",
+        f"static const uint32_t EMB_D3[3] = {{{heads}, {ctx}, {d}}};",
+        f"static const uint32_t EMB_D2[2] = {{{rows}, {ctx + nq}}};",
+        f"static const uint32_t EMB_D1[1] = {{{hkvd}}};",
+        f"static const uint32_t EMB_DO[3] = {{{heads}, {rows}, {d}}};",
+        "",
+        byte_array("EMB_WRITE_DATA", bytes(data)),
+        "",
+        byte_array("EMB_EXPECTED", expected.numpy().tobytes()),
+        "",
+    ]
+    args.output.write_text("\n".join(header))
+    print(f"wrote {args.output} (write_len={len(data)}, afdm={capacity})")
 
-def arr(name: str, data: bytes) -> str:
-    rows = []
-    for i in range(0, len(data), 16):
-        chunk = data[i:i + 16]
-        rows.append("    " + ", ".join(f"0x{x:02x}" for x in chunk) + ",")
-    body = "\n".join(rows)
-    return f"static const unsigned char {name}[] = {{\n{body}\n}};"
 
-h = []
-h.append("/* SPDX-License-Identifier: Apache-2.0")
-h.append(" * GENERATED by femu-simtssd/guest/gen_embed.py - do not edit. */")
-h.append("")
-h.append(f'#define EMB_PROGRAM_NAME "libsimtssd_fused.so\\n'
-         f'simtssd_fused_main"')
-h.append(f"#define EMB_HEADS {HEADS}")
-h.append(f"#define EMB_D {D}")
-h.append(f"#define EMB_NCTX {N_CTX}")
-h.append(f"#define EMB_QROWS {QROWS}")
-h.append(f"#define EMB_NHKVD {N_HKVD}")
-h.append(f"#define EMB_NTOT {N_CTX + N_Q}")
-h.append(f"#define EMB_PAGE_BYTES {page_bytes}")
-h.append(f"#define EMB_KV_LEN {KV_LEN}")
-h.append(f"#define EMB_APP_BYTES {len(appk)}")
-h.append(f"#define EMB_Q_BYTES {len(qb)}")
-h.append(f"#define EMB_MASK_BYTES {len(maskb)}")
-h.append(f"#define EMB_TABLE_K_OFF {OFF_TK}")
-h.append(f"#define EMB_TABLE_V_OFF {OFF_TV}")
-h.append(f"#define EMB_OFF_APPK {OFF_APPK}")
-h.append(f"#define EMB_OFF_APPV {OFF_APPV}")
-h.append(f"#define EMB_OFF_Q {OFF_Q}")
-h.append(f"#define EMB_OFF_POS {OFF_POS}")
-h.append(f"#define EMB_OFF_MASK {OFF_MASK}")
-h.append(f"#define EMB_OFF_DESC {OFF_DESC}")
-h.append(f"#define EMB_ADDR_OFINAL {OFF_OFINAL}")
-h.append(f"#define EMB_OFINAL_BYTES {OFINAL_BYTES}")
-h.append(f"#define EMB_OFINAL_FLOATS {OFINAL_BYTES // 4}")
-h.append(f"#define EMB_WRITE_LEN {len(write_data)}")
-h.append(f"#define EMB_AFDM_SIZE {AFDM_SIZE}")
-scale_bits = struct.unpack("<I", struct.pack("<f", SCALE))[0]
-h.append(f"#define EMB_SCALE_BITS {scale_bits}u")
-h.append(f"#define EMB_SCALE_BITS_U64 {scale_bits}ull")
-h.append("")
-h.append("static const uint32_t EMB_D3[3] = "
-         f"{{{HEADS}, {N_CTX}, {D}}};")
-h.append("static const uint32_t EMB_D2[2] = "
-         f"{{{QROWS}, {N_CTX + N_Q}}};")
-h.append(f"static const uint32_t EMB_D1[1] = {{{N_HKVD}}};")
-h.append("static const uint32_t EMB_DO[2] = "
-         f"{{{QROWS}, {D}}};")
-h.append("")
-h.append(arr("EMB_WRITE_DATA", write_data))
-h.append("")
-h.append(arr("EMB_EXPECTED", expected_bytes))
-h.append("")
-out = "\n".join(h) + "\n"
-
-# The program name needs an embedded NUL between .so and symbol.
-out = out.replace(
-    '#define EMB_PROGRAM_NAME "libsimtssd_fused.so\\nsimtssd_fused_main"',
-    '#define EMB_PROGRAM_NAME "libsimtssd_fused.so\\0simtssd_fused_main"')
-
-pathlib.Path(__file__).parent.joinpath("simtssd_embed.h").write_text(out)
-print(f"wrote simtssd_embed.h (write_len={len(write_data)}, "
-      f"afdm={AFDM_SIZE})")
+if __name__ == "__main__":
+    main()
