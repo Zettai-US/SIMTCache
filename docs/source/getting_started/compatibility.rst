@@ -206,7 +206,6 @@ Support labels used on this page
 * **Unverified** means that no exact LMCache result is recorded in the current
   documentation. It may work, but it should be tested before production use.
 
-The historical :download:`Installation compatibility CSV
-<Installation_compatibility_matrix.csv>` covers older LMCache 0.3--0.4
-releases. It should not be used as the current source of truth; this page and
-the linked feature recipes describe the current compatibility policy.
+Historical installation compatibility data covers older LMCache 0.3--0.4
+releases. This page and the linked feature recipes describe the current
+compatibility policy.
